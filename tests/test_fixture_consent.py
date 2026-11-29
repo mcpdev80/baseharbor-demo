@@ -394,6 +394,104 @@ class ConsentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fixture.set_candidate_confirmation(["baha", "up", "--confirm-candidate"], "b" * 64)
 
+    def test_candidate_digest_from_text_requires_exact_nested_marker(self):
+        digest = "b" * 64
+        text = (
+            "record deployment before mutation: candidate submission requires an "
+            "explicit operator/automation consent (--confirm-candidate); refusing to "
+            "record deployment state\n"
+            f"  Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n"
+        )
+        self.assertEqual(fixture.candidate_digest_from_text(text), digest)
+
+    def test_candidate_digest_from_text_rejects_plain_digest_without_marker(self):
+        digest = "c" * 64
+        text = f"Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n"
+        with self.assertRaises(ValueError):
+            fixture.candidate_digest_from_text(text)
+
+    def test_candidate_digest_from_text_rejects_unwrapped_candidate_phrase(self):
+        digest = "d" * 64
+        text = (
+            "some unrelated failure also mentions --confirm-candidate\n"
+            f"  Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n"
+        )
+        with self.assertRaises(ValueError):
+            fixture.candidate_digest_from_text(text)
+
+    def test_candidate_digest_from_text_rejects_misindented_sentence(self):
+        digest = "e" * 64
+        text = (
+            "record deployment before mutation: candidate submission requires an "
+            "explicit operator/automation consent (--confirm-candidate); refusing to "
+            "record deployment state\n"
+            f"Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n"
+        )
+        with self.assertRaises(ValueError):
+            fixture.candidate_digest_from_text(text)
+
+    def test_candidate_digest_from_text_rejects_differing_digest_across_boundaries(self):
+        first, second = "a" * 64, "f" * 64
+        text = (
+            "record deployment before mutation: candidate submission requires an "
+            "explicit operator/automation consent (--confirm-candidate); refusing to "
+            "record deployment state\n"
+            f"  Re-run with --confirm-candidate {first} to acknowledge this exact submission.\n"
+            f"  Re-run with --confirm-candidate {second} to acknowledge this exact submission.\n"
+        )
+        with self.assertRaises(ValueError):
+            fixture.candidate_digest_from_text(text)
+
+    def test_main_uses_reported_candidate_digest_from_plain_text_refusal(self):
+        digest = "0" * 64
+        # Hosted Demo light-gate refusal: JSON parse fails, digest comes from the
+        # plain-text `Next:` line. The fixture must still retry with the digest.
+        plain = (
+            "record deployment before mutation: candidate submission requires an "
+            "explicit operator/automation consent (--confirm-candidate); refusing to "
+            "record deployment state\n"
+            f"  Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n"
+        )
+        refusal = subprocess.CompletedProcess(
+            [], 1, b"not-json", plain.encode("utf-8")
+        )
+        success = subprocess.CompletedProcess([], 0, b"accepted\n", b"")
+        replies = iter((refusal, success))
+        seen_args = []
+
+        def run(args, **_kwargs):
+            seen_args.append(list(args))
+            return next(replies)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            demo = root / "demo"
+            fixture_root = root / "fixture"
+            binary = root / "bin" / "baha"
+            for path in (demo, fixture_root / "data", fixture_root / "config", binary.parent):
+                path.mkdir(parents=True, exist_ok=True)
+            binary.write_text("fixture binary")
+            original_cwd = Path.cwd()
+            os.chdir(demo)
+            try:
+                with mock.patch.dict(os.environ, {
+                    "BASEHARBOR_DEMO_FIXTURE": str(fixture_root),
+                    "DEMO_ROOT": str(demo),
+                    "XDG_DATA_HOME": str(fixture_root / "data"),
+                    "XDG_CONFIG_HOME": str(fixture_root / "config"),
+                    "BAHA": str(binary),
+                }), mock.patch.object(sys, "argv", [str(root / "tests" / "fixture-consent.py"), str(binary), "up", "--yes"]), \
+                     mock.patch.object(subprocess, "run", side_effect=run), \
+                     contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
+                     contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
+                    self.assertEqual(fixture.main(), 0)
+            finally:
+                os.chdir(original_cwd)
+        self.assertEqual(len(seen_args), 2)
+        self.assertNotIn("--confirm-candidate", seen_args[0])
+        self.assertEqual(seen_args[1][-2:], ["--confirm-candidate", digest])
+        self.assertEqual(seen_args[1].count("--json"), 1)
+
     def immutability_refusal(self):
         return {
             "contract_version": "v1",
