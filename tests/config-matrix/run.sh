@@ -131,3 +131,5 @@ if [ -z "${DEMO_SUITE:-}" ]; then
 else
   pass "Config Matrix" "all reduced contracts planned without mutation; targeted runtime matrix is a pre-release prerequisite"
 fi
+
+pushtest
