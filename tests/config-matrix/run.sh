@@ -21,7 +21,7 @@ trap cleanup_matrix EXIT
 # including cases with no managed providers of their own. Bootstrap the shared
 # control plane inside the baseharbor-core-bootstrap temp root so the demo
 # operator allow-list accepts `baha up` (matching tests/core-bootstrap.sh),
-# and outside each app repository so `baha up` does not read the Demo
+# and outside each application repository so `baha up` does not read the Demo
 # Compose source as an application. The static contract suite remains
 # mutation-free and is qualified separately.
 if [ -z "${DEMO_SUITE:-}" ]; then
