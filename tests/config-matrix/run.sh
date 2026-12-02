@@ -32,7 +32,7 @@ if [ -z "${DEMO_SUITE:-}" ]; then
     exit 1
   }
   "$BAHA" doctor >"$ARTIFACT_DIR/config-matrix-core-doctor.txt"
-  grep -q '^READY' "$ARTIFACT_DIR/config-matrix-core-doctor.txt"
+  grep -q '^READY' "$ARTIFACT_DIR/config-matrix-core-doctor.txt" # READY gate
 fi
 
 run_runtime_case() {
