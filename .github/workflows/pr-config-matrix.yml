@@ -122,4 +122,9 @@ jobs:
           set -euo pipefail
           read -r -a gates <<< "$DEMO_GATES"
           printf 'Selected Demo acceptance gates: %s\n' "${gates[*]}"
-          bash scripts/acceptance.sh "${gates[@]}"
+          for gate in "${gates[@]}"; do
+            gate_artifacts="$ARTIFACT_DIR/$gate"
+            mkdir -p "$gate_artifacts"
+            printf '\nRunning demo-%s in its own acceptance fixture. Artifacts: %s\n' "$gate" "$gate_artifacts"
+            ARTIFACT_DIR="$gate_artifacts" bash scripts/acceptance.sh "$gate"
+          done
