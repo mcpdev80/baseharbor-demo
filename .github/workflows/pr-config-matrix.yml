@@ -1,42 +1,88 @@
-# DRAFT ONLY — owner-scope workflow addition; not committed or run.
 name: Demo · PR config matrix
 
 on:
   pull_request:
     branches: [develop]
-    paths:
-      - .github/workflows/pr-config-matrix.yml
-      - baseharbor-core.ref
-      - compose.yaml
-      - scripts/acceptance.sh
-      - scripts/failure-runtime-diagnostics.sh
-      - scripts/install-baseharbor.sh
-      - tests/config-matrix/**
-      - tests/fixture-consent.py
-      - tests/guided/**
-      - tests/lib.sh
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
 
 jobs:
   config-matrix:
-    name: Config Matrix · full config-matrix acceptance
+    name: Demo PR Selected Checks
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       BASEHARBOR_TEST_RUNTIME: docker
       DEMO_ATOMIC_GATE: '1'
       GOFLAGS: -tags=baseharbor_ci_operator_testonly
-      ARTIFACT_DIR: ${{ runner.temp }}/demo-config-matrix-artifacts
-      BASEHARBOR_INSTALL_DIR: ${{ runner.temp }}/demo-config-matrix-bin
-      BASEHARBOR_SOURCE_DIR: ${{ runner.temp }}/demo-config-matrix-core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Select existing checks from the complete candidate diff
+        id: scope
+        shell: bash
+        env:
+          DEMO_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DEMO_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$DEMO_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$DEMO_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$DEMO_HEAD_SHA"
+          base="$(git merge-base "$DEMO_BASE_SHA" "$DEMO_HEAD_SHA")"
+          changed="$(mktemp)"
+          trap 'rm -- "$changed"' EXIT
+          git diff --name-only --no-renames -z "$base" "$DEMO_HEAD_SHA" > "$changed"
+          declare -A selected=()
+          guided=false
+          unresolved=()
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              .github/workflows/pr-config-matrix.yml|baseharbor-core.ref|compose.yaml|scripts/acceptance.sh|scripts/failure-runtime-diagnostics.sh|scripts/install-baseharbor.sh|tests/lib.sh|tests/config-matrix/*) selected[config-matrix]=1 ;;
+              tests/connectivity/run.sh) selected[connectivity]=1 ;;
+              tests/full-destroy/run.sh) selected[full-destroy]=1 ;;
+              tests/policy/operator-test-certificate.sh) selected[policy]=1 ;;
+              tests/reconciliation/run.sh) selected[reconciliation]=1 ;;
+              tests/guided/drive.py|tests/guided/test_consent_capture.py|tests/test_fixture_consent.py) guided=true ;;
+              tests/fixture-consent.py|tests/guided/*) guided=true; selected[config-matrix]=1 ;;
+              README.md|docs/*.md) ;;
+              *) unresolved+=("$path") ;;
+            esac
+          done < "$changed"
+          if (( ${#unresolved[@]} )); then
+            printf 'This change needs an explicit existing Demo check binding: %q\n' "${unresolved[@]}" >&2
+            exit 1
+          fi
+          gates=()
+          for gate in config-matrix policy connectivity reconciliation full-destroy; do
+            if [[ "${selected[$gate]:-0}" == 1 ]]; then
+              gates+=("$gate")
+            fi
+          done
+          printf 'guided=%s\ngates=%s\n' "$guided" "${gates[*]}" >> "$GITHUB_OUTPUT"
+          if [[ "$guided" == false && ${#gates[@]} == 0 ]]; then
+            echo "No affected Demo check for this exact documentation-only diff."
+          fi
+      - name: Run existing guided consent regressions at the exact Demo PR head
+        if: steps.scope.outputs.guided == 'true'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Eq '^[0-9a-f]{40}$' baseharbor-core.ref
+          python3 -m unittest discover -s tests -p test_fixture_consent.py -v
+          python3 -m unittest discover -s tests/guided -p 'test_*.py' -v
+          python3 -m py_compile tests/guided/drive.py
+          for script in tests/guided/run.sh scripts/acceptance.sh tests/lib.sh; do
+            bash -n "$script"
+          done
       - name: Validate pinned Core revision
+        if: steps.scope.outputs.gates != ''
         id: core
         shell: bash
         run: |
@@ -45,15 +91,27 @@ jobs:
           [[ "$candidate" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$candidate" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.scope.outputs.gates != ''
         with:
           repository: mcpdev80/baseharbor
           ref: ${{ steps.core.outputs.sha }}
           path: .core-runtime-tools
           persist-credentials: false
       - uses: actions/setup-go@v7
+        if: steps.scope.outputs.gates != ''
         with:
           go-version-file: .core-runtime-tools/go.mod
           cache: false
-      - name: Run full config-matrix acceptance at the exact Demo PR head
+      - name: Run existing selected acceptance gates at the exact Demo PR head
+        if: steps.scope.outputs.gates != ''
         shell: bash
-        run: bash scripts/acceptance.sh config-matrix
+        env:
+          DEMO_GATES: ${{ steps.scope.outputs.gates }}
+          ARTIFACT_DIR: ${{ runner.temp }}/demo-config-matrix-artifacts
+          BASEHARBOR_INSTALL_DIR: ${{ runner.temp }}/demo-config-matrix-bin
+          BASEHARBOR_SOURCE_DIR: ${{ runner.temp }}/demo-config-matrix-core
+        run: |
+          set -euo pipefail
+          read -r -a gates <<< "$DEMO_GATES"
+          printf 'Selected Demo acceptance gates: %s\n' "${gates[*]}"
+          bash scripts/acceptance.sh "${gates[@]}"
