@@ -50,12 +50,27 @@ class ConsentTests(unittest.TestCase):
         self.assertIn("organization: demo-policy", runner)
         self.assertIn("operation: read", runner)
         self.assertIn("operations: [read]", runner)
-        self.assertLess(runner.index('"$BAHA" config organization set'), runner.index('"$BAHA" policy check -e dev'))
+        self.assertLess(runner.index('"$BAHA" config organization set'), runner.index('"$BAHA" policy check -e "$policy_environment"'))
         self.assertIn("set -Eeuo pipefail", runner)
         self.assertIn("trap 'policy_unexpected_err \"$LINENO\" \"$BASH_COMMAND\"' ERR", runner)
-        self.assertIn("line=%s exit=%s command=%q", runner)
+        self.assertIn("%s:%s: assertion command failed (exit %s): %q", runner)
+        self.assertIn('if [ -n "${CI:-}" ]; then', runner)
+        self.assertIn("operator_test_idp_setup", runner)
+        self.assertIn("operator_test_idp_cleanup", runner)
+        test_idp = (Path(__file__).parent / "policy" / "operator-test-certificate.sh").read_text()
+        self.assertIn('BASEHARBOR_OPERATOR_OIDC_ISSUER="$realm_url"', test_idp)
+        self.assertIn("BASEHARBOR_OPERATOR_OIDC_CLIENT_ID=baha-ci-test", test_idp)
+        self.assertIn('"$BAHA" login -e test --no-browser', test_idp)
+        self.assertIn('--cert "$BASEHARBOR_OPERATOR_TEST_CERT_FILE"', test_idp)
+        self.assertIn('--key "$BASEHARBOR_OPERATOR_TEST_KEY_FILE"', test_idp)
+        self.assertIn('"auth-x509-client-username-form"', test_idp)
         self.assertNotRegex(runner, r"(?m)^\s*(?:env|printenv)(?:\s|$)")
         self.assertNotIn("set -x", runner)
+
+        acceptance = (Path(__file__).parents[1] / "scripts" / "acceptance.sh").read_text()
+        self.assertIn('detail="$(head -c 512 "$failure_file")"', acceptance)
+        report = (Path(__file__).parents[1] / "scripts" / "report.sh").read_text()
+        self.assertIn('"$name" "$status" "$detail"', report)
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -69,13 +84,16 @@ class ConsentTests(unittest.TestCase):
                 "exit 37\n"
             )
             fake_baha.chmod(0o755)
-            env = os.environ | {
+            env = os.environ.copy()
+            env.pop("CI", None)
+            env.update({
                 "DEMO_ROOT": str(Path(__file__).parent.parent),
                 "ARTIFACT_DIR": str(root / "artifacts"),
                 "BAHA": str(fake_baha),
                 "BASEHARBOR_TEST_RUNTIME": "static",
+                "DEMO_FAILURE_RECORD": str(root / "policy-failure.txt"),
                 "DIAGNOSTIC_TEST_SECRET": "must-not-appear",
-            }
+            })
             result = subprocess.run(
                 ["bash", str(Path(__file__).parent / "policy" / "run.sh")],
                 env=env,
@@ -83,11 +101,32 @@ class ConsentTests(unittest.TestCase):
                 capture_output=True,
                 check=False,
             )
+            failure_text = (root / "policy-failure.txt").read_text()
+
+            artifacts = root / "acceptance-report"
+            artifacts.mkdir()
+            results = artifacts / "results.tsv"
+            groups = artifacts / "groups.tsv"
+            results.write_text("Policy\tFAIL\toperator setup failed\n")
+            groups.write_text("policy\tFAIL\t" + failure_text)
+            report_result = subprocess.run(
+                ["bash", str(Path(__file__).parents[1] / "scripts" / "report.sh"), str(results)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
 
         self.assertEqual(result.returncode, 37)
-        self.assertIn("policy gate unexpected ERR: line=47 exit=37 command=tee\\ ", result.stderr)
+        self.assertRegex(result.stderr, r"policy gate unexpected ERR: .*/tests/policy/run\.sh:\d+: assertion command failed \(exit 37\): tee\\ ")
         self.assertEqual(result.stderr.count("policy gate unexpected ERR:"), 1)
         self.assertNotIn("must-not-appear", result.stdout + result.stderr)
+        self.assertRegex(
+            failure_text,
+            r".*/tests/policy/run\.sh:\d+: assertion command failed \(exit 37\): tee\\ ",
+        )
+        self.assertEqual(report_result.returncode, 1)
+        self.assertIn("Acceptance groups", report_result.stdout)
+        self.assertIn(failure_text.strip(), report_result.stdout)
 
     def test_recovery_atomic_bootstrap_does_not_enable_identity_or_management_ui(self):
         resources = json.loads((Path(__file__).parent / "gate-resources.json").read_text())
@@ -354,6 +393,142 @@ class ConsentTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             fixture.set_candidate_confirmation(["baha", "up", "--confirm-candidate"], "b" * 64)
+
+    def test_candidate_confirmation_from_text_is_exact_and_fail_closed(self):
+        digest = "b" * 64
+        marker = (
+            "record deployment before mutation: candidate submission requires an "
+            "explicit operator/automation consent (--confirm-candidate); refusing to "
+            "record deployment state"
+        )
+        text = f"{marker}\n  Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n"
+        self.assertEqual(fixture.candidate_confirmation_from_text(text), digest)
+        with self.assertRaises(ValueError):
+            fixture.candidate_confirmation_from_text(
+                f"unrelated failure\n  Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n"
+            )
+        with self.assertRaises(ValueError):
+            fixture.candidate_confirmation_from_text(
+                f"{marker}\nRe-run with --confirm-candidate {digest} to acknowledge this exact submission.\n"
+            )
+
+    def test_main_retries_plain_text_refusal_with_reported_digest(self):
+        digest = "0" * 64
+        marker = (
+            "record deployment before mutation: candidate submission requires an "
+            "explicit operator/automation consent (--confirm-candidate); refusing to "
+            "record deployment state"
+        )
+        refusal = subprocess.CompletedProcess(
+            [], 1, b"", f"{marker}\n  Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n".encode()
+        )
+        success = subprocess.CompletedProcess([], 0, b"accepted\n", b"")
+        replies = iter((refusal, success))
+        seen = []
+
+        def run(args, **_kwargs):
+            seen.append(list(args))
+            return next(replies)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            demo = root / "demo"
+            fixture_root = root / "fixture"
+            binary = root / "bin" / "baha"
+            for path in (demo, fixture_root / "data", fixture_root / "config", binary.parent):
+                path.mkdir(parents=True, exist_ok=True)
+            binary.write_text("fixture binary")
+            original_cwd = Path.cwd()
+            os.chdir(demo)
+            try:
+                with mock.patch.dict(os.environ, {
+                    "BASEHARBOR_DEMO_FIXTURE": str(fixture_root),
+                    "DEMO_ROOT": str(demo),
+                    "XDG_DATA_HOME": str(fixture_root / "data"),
+                    "XDG_CONFIG_HOME": str(fixture_root / "config"),
+                    "BAHA": str(binary),
+                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "up", "--yes"]), \
+                     mock.patch.object(subprocess, "run", side_effect=run), \
+                     contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
+                     contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
+                    self.assertEqual(fixture.main(), 0)
+            finally:
+                os.chdir(original_cwd)
+        self.assertEqual(len(seen), 2)
+        self.assertNotIn("--confirm-candidate", seen[0])
+        self.assertEqual(seen[1][-2:], ["--confirm-candidate", digest])
+
+    def immutability_refusal(self):
+        return {
+            "contract_version": "v1",
+            "error": {
+                "code": "internal_error",
+                "message": "candidate is already persisted with consent and is immutable; a second identical submission is refused, apply a changed source to record a new candidate",
+            },
+        }
+
+    def test_candidate_already_immutable_accepts_only_documented_message(self):
+        self.assertTrue(fixture.candidate_already_immutable(self.immutability_refusal()))
+        # Any other refusal code or message must not be accepted as a no-op.
+        # Any other refusal code or message must not be accepted as a no-op,
+        # including any near-match that merely contains the documented phrases
+        # as a substring (prefix, suffix, or inserted text).
+        for change in (
+            {"contract_version": "v2"},
+            {"error": {"code": "validation_failed"}},
+            {"error": {"message": "some other internal failure"}},
+            {},
+            {"contract_version": "v1", "error": {"code": "internal_error",
+                "message": "candidate is already persisted with consent and is immutable; a second identical submission is refused, apply a changed source to record a new candidate X"}},
+            {"contract_version": "v1", "error": {"code": "internal_error",
+                "message": "X candidate is already persisted with consent and is immutable; a second identical submission is refused, apply a changed source to record a new candidate"}},
+            {"contract_version": "v1", "error": {"code": "internal_error",
+                "message": "candidate is already persisted with consent and is immutable; a second identical submission is refused, apply a changed source to record a new candidate\n"}},
+            {"contract_version": "v1", "error": {"code": "internal_error",
+                "message": "candidate is already persisted with consent and is immutable\na second identical submission is refused, apply a changed source to record a new candidate"}},
+            {"contract_version": "v1", "error": {"code": "internal_error",
+                "message": "candidate is already persisted with consent and is immutable; a second identical submission is refused, apply a changed source to record a new candidate; and more"}},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(fixture.candidate_already_immutable(change))
+
+    def test_main_treats_immutable_reapply_as_success(self):
+        refusal = subprocess.CompletedProcess([], 1, b"", json.dumps(self.immutability_refusal()).encode())
+        success = subprocess.CompletedProcess([], 0, b"applied\n", b"")
+        replies = iter((refusal, success))
+        seen_args = []
+
+        def run(args, **_kwargs):
+            seen_args.append(list(args))
+            return next(replies)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            demo = root / "demo"
+            fixture_root = root / "fixture"
+            binary = root / "bin" / "baha"
+            for path in (demo, fixture_root / "data", fixture_root / "config", binary.parent):
+                path.mkdir(parents=True, exist_ok=True)
+            binary.write_text("fixture binary")
+            original_cwd = Path.cwd()
+            os.chdir(demo)
+            try:
+                with mock.patch.dict(os.environ, {
+                    "BASEHARBOR_DEMO_FIXTURE": str(fixture_root),
+                    "DEMO_ROOT": str(demo),
+                    "XDG_DATA_HOME": str(fixture_root / "data"),
+                    "XDG_CONFIG_HOME": str(fixture_root / "config"),
+                    "BAHA": str(binary),
+                }), mock.patch.object(sys, "argv", [str(root / "tests" / "fixture-consent.py"), str(binary), "app", "apply"]), \
+                     mock.patch.object(subprocess, "run", side_effect=run), \
+                     contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
+                     contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
+                    self.assertEqual(fixture.main(), 0)
+            finally:
+                os.chdir(original_cwd)
+        # The fixture recognized the immutability no-op and returned success
+        # directly (no re-run needed: a re-run would re-hit the gate).
+        self.assertEqual(len(seen_args), 1)
 
     def test_explicit_installation_remainder_cannot_expand_or_retry_failed_mutation(self):
         first, second = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"

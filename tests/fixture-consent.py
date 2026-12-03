@@ -54,6 +54,58 @@ def candidate_confirmation(value):
     return match.group(1)
 
 
+_PLAIN_CANDIDATE_MARKER = (
+    "record deployment before mutation: candidate submission requires an "
+    "explicit operator/automation consent (--confirm-candidate); refusing to "
+    "record deployment state"
+)
+_PLAIN_CANDIDATE_DIGEST = re.compile(
+    r"^\s+Re-run with --confirm-candidate ([0-9a-f]{64}) "
+    r"to acknowledge this exact submission\.\s*$",
+    re.MULTILINE,
+)
+
+
+def candidate_confirmation_from_text(stderr_text):
+    """Extract the digest only from Core's exact plain-text consent refusal."""
+    if _PLAIN_CANDIDATE_MARKER not in stderr_text:
+        raise ValueError("plain-text stream does not carry the candidate-consent marker")
+    matches = _PLAIN_CANDIDATE_DIGEST.findall(stderr_text)
+    if not matches or any(digest != matches[0] for digest in matches[1:]):
+        raise ValueError("plain-text refusal does not carry one exact source digest")
+    return matches[0]
+
+
+def candidate_already_immutable(value):
+    """Return True when the Core reports a no-op re-apply of a bound candidate.
+
+    A repository-owned ``app apply`` over an already-ready, already-consented
+    deployment hits Core's immutability gate (never a consent refusal): a second
+    identical submission (same app/target/source identity and digest) is refused
+    with the explicit cause "candidate is already persisted with consent and is
+    immutable; a second identical submission is refused, apply a changed source
+    to record a new candidate". This is a successful no-op for a positive test
+    fixture: the deployment is already in the desired state, so the fixture must
+    not treat it as a failure. It is NOT a consent/auth relaxation — the prior
+    consent is preserved and only the exact documented immutability message is
+    accepted; any other refusal still propagates.
+    """
+    # Accept only the single documented immutability refusal. Compare the complete
+    # error.message to the exact documented string (not substring membership):
+    # a prefix, suffix, or inserted text is a different Core refusal and must not
+    # be treated as a successful no-op.
+    message = value.get("error", {}).get("message", "")
+    return (
+        value.get("contract_version") == "v1"
+        and value.get("error", {}).get("code") == "internal_error"
+        and message == (
+            "candidate is already persisted with consent and is immutable; "
+            "a second identical submission is refused, apply a changed source "
+            "to record a new candidate"
+        )
+    )
+
+
 def set_candidate_confirmation(args, digest):
     """Replace a stale exact-source acknowledgement with the current one."""
     updated = []
@@ -152,7 +204,19 @@ def main():
         try:
             value = json.loads(result.stderr)
         except (ValueError, TypeError, AttributeError):
-            break
+            # Core may emit the same candidate refusal as human-readable
+            # stderr instead of the JSON-v1 error envelope. Retry only when
+            # both the exact refusal marker and its exact digest hint exist.
+            try:
+                digest = candidate_confirmation_from_text(
+                    result.stderr.decode("utf-8", "replace")
+                )
+            except (ValueError, TypeError, AttributeError):
+                break
+            args = set_candidate_confirmation(args, digest)
+            print("isolated-demo-fixture: acknowledge the exact current application source candidate", file=sys.stderr)
+            result = subprocess.run(args, env=env, capture_output=True, timeout=900)
+            continue
 
         try:
             digest = candidate_confirmation(value)
@@ -161,6 +225,13 @@ def main():
         if digest:
             args = set_candidate_confirmation(args, digest)
             print("isolated-demo-fixture: acknowledge the exact current application source candidate", file=sys.stderr)
+        elif candidate_already_immutable(value):
+            # No-op re-apply over an already-ready, already-consented deployment:
+            # Core's immutability gate is not a consent refusal. The deployment is
+            # already in the desired state, so the fixture returns success
+            # directly without re-running (a re-run would re-hit the gate).
+            print("isolated-demo-fixture: re-apply over already-ready candidate is a no-op; prior consent preserved", file=sys.stderr)
+            return 0
         else:
             try:
                 next_consent = current_consent(value)

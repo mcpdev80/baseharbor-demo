@@ -3,6 +3,10 @@ set -euo pipefail
 source "$DEMO_ROOT/tests/lib.sh"
 
 section "MCP"
+if [[ "${GATE:-}" == "mcp" ]]; then
+  export BASEHARBOR_DEMO_OPERATOR_GATE=mcp
+  export DEMO_ATOMIC_GATE=1
+fi
 python3 - "$BAHA" "$DEMO_ROOT" "$ARTIFACT_DIR/mcp.json" <<'PY'
 import json, subprocess, sys, time
 baha, cwd, output = sys.argv[1:]
@@ -70,10 +74,6 @@ try:
         "baseharbor.node.status",
         "baseharbor.app.stop",
         "baseharbor.app.preflight",
-        "baseharbor.app.perses.status",
-        "baseharbor.app.perses.enable",
-        "baseharbor.app.perses.disable",
-        "baseharbor.app.perses.remove",
         "baseharbor.secret.list",
         "baseharbor.secret.set",
         "baseharbor.secret.delete",
@@ -95,6 +95,7 @@ try:
         "baseharbor.runtime.stop",
         "baseharbor.runtime.restart",
         "baseharbor.app.list",
+        "baseharbor.app.pull",
         "baseharbor.inspect",
         "baseharbor.workspace.list",
         "baseharbor.workspace.resolve",
@@ -103,8 +104,13 @@ try:
         "baseharbor.app.new",
         "baseharbor.app.edit",
         "baseharbor.app.footprint.show",
+        "baseharbor.app.perses.status",
+        "baseharbor.app.perses.enable",
+        "baseharbor.app.perses.disable",
+        "baseharbor.app.perses.remove",
         "baseharbor.app.prune",
         "baseharbor.app.versions",
+        "baseharbor.app.pull",
         "baseharbor.plan",
         "baseharbor.apply",
         "baseharbor.status",
@@ -132,6 +138,7 @@ try:
         raise RuntimeError(f"MCP contract mismatch: missing={sorted(expected - names)} unexpected={sorted(names - expected)}")
     read_only = {
         "baseharbor.app.footprint.show",
+        "baseharbor.app.perses.status",
         "baseharbor.app.versions",
         "baseharbor.release.check",
         "baseharbor.control-plane.status",
@@ -148,7 +155,6 @@ try:
         "baseharbor.node.list",
         "baseharbor.node.status",
         "baseharbor.app.preflight",
-        "baseharbor.app.perses.status",
         "baseharbor.secret.list",
         "baseharbor.stack.list",
         "baseharbor.stack.show",
@@ -182,10 +188,10 @@ try:
         "baseharbor.control-plane.destroy",
         "baseharbor.runtime-identity.revoke",
         "baseharbor.secret.delete",
+        "baseharbor.app.perses.remove",
         "baseharbor.app.prune",
         "baseharbor.destroy",
         "baseharbor.provider.remove",
-        "baseharbor.app.perses.remove",
     }
     for tool in entries:
         name = tool["name"]
