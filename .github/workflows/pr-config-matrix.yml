@@ -97,6 +97,10 @@ jobs:
           ref: ${{ steps.core.outputs.sha }}
           path: .core-runtime-tools
           persist-credentials: false
+      - name: Prepare pinned Core rootless runtime
+        if: steps.scope.outputs.gates != ''
+        shell: bash
+        run: bash .core-runtime-tools/scripts/ci-core-rootless-runtime.sh
       - uses: actions/setup-go@v7
         if: steps.scope.outputs.gates != ''
         with:
