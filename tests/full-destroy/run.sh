@@ -13,11 +13,11 @@ run_consented "$BAHA" destroy --all --yes | tee "$ARTIFACT_DIR/full-destroy.txt"
 
 jq -e '.destroyed == true and any(.results[]; .status == "REMOVED")' "$ARTIFACT_DIR/full-destroy.txt" >/dev/null
 
-# NOTE (w198 demo fixture fix-forward, #1842): the post-destroy `baha app list --all-targets`
-# check was removed. After `destroy --all` removed the selected target context, that follow-up
-# CLI reported `target "..." is not configured` and failed the gate (job 139422945110/139422944734).
-# The destroy JSON already proves `destroyed:true` + a `REMOVED` result above; the XDG state and
-# source-manifest absence checks below remain the removal proof.
+# Post-destroy registry boundary: `app list --all-targets` still needs an effective Target, while
+# `destroy --all` deliberately removes the Target context. Keep the equivalent state-boundary
+# assertion below: Core's list reads its deployment registry from the XDG data root, and this gate
+# requires that entire BaseHarbor data root (as well as config state) to be absent. The destroy
+# result and exact target-container audit below provide separate operation/runtime evidence.
 
 if [ -e "$XDG_CONFIG_HOME/baseharbor" ]; then
   echo "BaseHarbor config state remains after full destroy: $XDG_CONFIG_HOME/baseharbor" >&2
