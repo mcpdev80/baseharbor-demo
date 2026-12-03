@@ -54,6 +54,28 @@ def candidate_confirmation(value):
     return match.group(1)
 
 
+_PLAIN_CANDIDATE_MARKER = (
+    "record deployment before mutation: candidate submission requires an "
+    "explicit operator/automation consent (--confirm-candidate); refusing to "
+    "record deployment state"
+)
+_PLAIN_CANDIDATE_DIGEST = re.compile(
+    r"^\s+Re-run with --confirm-candidate ([0-9a-f]{64}) "
+    r"to acknowledge this exact submission\.\s*$",
+    re.MULTILINE,
+)
+
+
+def candidate_confirmation_from_text(stderr_text):
+    """Extract the digest only from Core's exact plain-text consent refusal."""
+    if _PLAIN_CANDIDATE_MARKER not in stderr_text:
+        raise ValueError("plain-text stream does not carry the candidate-consent marker")
+    matches = _PLAIN_CANDIDATE_DIGEST.findall(stderr_text)
+    if not matches or any(digest != matches[0] for digest in matches[1:]):
+        raise ValueError("plain-text refusal does not carry one exact source digest")
+    return matches[0]
+
+
 def candidate_already_immutable(value):
     """Return True when the Core reports a no-op re-apply of a bound candidate.
 
@@ -182,7 +204,19 @@ def main():
         try:
             value = json.loads(result.stderr)
         except (ValueError, TypeError, AttributeError):
-            break
+            # Core may emit the same candidate refusal as human-readable
+            # stderr instead of the JSON-v1 error envelope. Retry only when
+            # both the exact refusal marker and its exact digest hint exist.
+            try:
+                digest = candidate_confirmation_from_text(
+                    result.stderr.decode("utf-8", "replace")
+                )
+            except (ValueError, TypeError, AttributeError):
+                break
+            args = set_candidate_confirmation(args, digest)
+            print("isolated-demo-fixture: acknowledge the exact current application source candidate", file=sys.stderr)
+            result = subprocess.run(args, env=env, capture_output=True, timeout=900)
+            continue
 
         try:
             digest = candidate_confirmation(value)
