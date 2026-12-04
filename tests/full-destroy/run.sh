@@ -13,11 +13,27 @@ run_consented "$BAHA" destroy --all --yes | tee "$ARTIFACT_DIR/full-destroy.txt"
 
 jq -e '.destroyed == true and any(.results[]; .status == "REMOVED")' "$ARTIFACT_DIR/full-destroy.txt" >/dev/null
 
-# Post-destroy registry boundary: `app list --all-targets` still needs an effective Target, while
-# `destroy --all` deliberately removes the Target context. Keep the equivalent state-boundary
-# assertion below: Core's list reads its deployment registry from the XDG data root, and this gate
-# requires that entire BaseHarbor data root (as well as config state) to be absent. The destroy
-# result and exact target-container audit below provide separate operation/runtime evidence.
+# Core's pinned `app list --all-targets` resolves the effective Target before listing, so after
+# installation destroy removes that Target it reports the missing selection instead of reaching
+# the registry. Check the exact Target registry path directly and preserve the CLI's observed
+# missing-Target diagnostic as a separate post-destroy boundary.
+state_root="${BASEHARBOR_STATE_DIR:-$XDG_DATA_HOME/baseharbor}"
+deployment_registry="$state_root/targets/$BASEHARBOR_TARGET/deployments"
+if [ -e "$deployment_registry" ]; then
+  echo "Target deployment registry remains after full destroy: $deployment_registry" >&2
+  find "$deployment_registry" -maxdepth 3 -print >&2 || true
+  exit 1
+fi
+if "$BAHA" --no-color app list --all-targets >"$ARTIFACT_DIR/full-destroy-after.txt" 2>&1; then
+  echo "app list --all-targets unexpectedly resolved after the destroyed Target was removed" >&2
+  cat "$ARTIFACT_DIR/full-destroy-after.txt" >&2
+  exit 1
+fi
+if ! grep -Fxq "Error: target \"$BASEHARBOR_TARGET\" is not configured" "$ARTIFACT_DIR/full-destroy-after.txt"; then
+  echo "app list --all-targets did not report the pinned Core missing-Target result" >&2
+  cat "$ARTIFACT_DIR/full-destroy-after.txt" >&2
+  exit 1
+fi
 
 if [ -e "$XDG_CONFIG_HOME/baseharbor" ]; then
   echo "BaseHarbor config state remains after full destroy: $XDG_CONFIG_HOME/baseharbor" >&2

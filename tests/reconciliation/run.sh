@@ -6,7 +6,7 @@ section "Reconciliation"
 
 (
   cd "$DEMO_ROOT"
-  run_consented "$BAHA" app apply > "$ARTIFACT_DIR/reconcile-insync.txt"
+  run_consented "$BAHA" app apply demo > "$ARTIFACT_DIR/reconcile-insync.txt"
 )
 pass "Reconciliation IN_SYNC -> NOOP" "repeated apply converged"
 
@@ -20,7 +20,7 @@ remove_managed_service_for_reconcile demo-app "$project"
 # following `$?` assignment can run.
 (
   cd "$DEMO_ROOT"
-  if run_consented "$BAHA" app apply >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1; then
+  if run_consented "$BAHA" app apply demo >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1; then
     :
   else
     apply_rc=$?
