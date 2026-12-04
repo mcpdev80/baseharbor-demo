@@ -111,6 +111,9 @@ operator_test_idp_setup() {
   export BASEHARBOR_NO_BROWSER=1
   export BASEHARBOR_OPERATOR_TEST_CERT_FILE="$dir/operator.pem"
   export BASEHARBOR_OPERATOR_TEST_KEY_FILE="$dir/operator.key"
+  python3 "$DEMO_ROOT/tests/policy/seed-operator-auth.py" \
+    "$BASEHARBOR_DEMO_FIXTURE" "$BASEHARBOR_TARGET" "$operator_environment" "$BASEHARBOR_OPERATOR_OIDC_ISSUER" \
+    "$BASEHARBOR_OPERATOR_OIDC_CLIENT_ID" "$BASEHARBOR_OPERATOR_OIDC_CALLBACK_PORT"
   "$BAHA" login -e "$operator_environment" --no-browser >"$dir/login.log" 2>&1 &
   login_pid=$!
   auth_url=""

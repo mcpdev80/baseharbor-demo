@@ -45,7 +45,7 @@ jobs:
               .github/workflows/pr-config-matrix.yml|baseharbor-core.ref|compose.yaml|scripts/acceptance.sh|scripts/failure-runtime-diagnostics.sh|scripts/install-baseharbor.sh|tests/lib.sh|tests/config-matrix/*) selected[config-matrix]=1 ;;
               tests/connectivity/run.sh) selected[connectivity]=1 ;;
               tests/full-destroy/run.sh) selected[full-destroy]=1 ;;
-              tests/policy/operator-test-certificate.sh|tests/policy/run.sh|tests/policy/README.md) selected[policy]=1 ;;
+              tests/policy/operator-test-certificate.sh|tests/policy/run.sh|tests/policy/README.md|tests/policy/seed-operator-auth.py) selected[policy]=1 ;;
               tests/reconciliation/run.sh) selected[reconciliation]=1 ;;
               tests/guided/drive.py|tests/guided/test_consent_capture.py|tests/test_fixture_consent.py) guided=true ;;
               tests/fixture-consent.py|tests/guided/*) guided=true; selected[config-matrix]=1 ;;

@@ -69,6 +69,11 @@ class ConsentTests(unittest.TestCase):
         self.assertIn('"$runtime" container rm --force "$owner_id"', test_idp)
         self.assertIn('same-name container has no matching fixture ownership label; leaving it untouched', test_idp)
         self.assertIn('local operator_environment="${1:-dev}"', test_idp)
+        self.assertIn('tests/policy/seed-operator-auth.py', test_idp)
+        self.assertLess(
+            test_idp.index('tests/policy/seed-operator-auth.py'),
+            test_idp.index('"$BAHA" login -e "$operator_environment" --no-browser'),
+        )
         self.assertIn('"$BAHA" login -e "$operator_environment" --no-browser', test_idp)
         self.assertNotIn('"$BAHA" login -e test --no-browser', test_idp)
         self.assertIn('grep -Fxq "Target: $BASEHARBOR_TARGET"', test_idp)
@@ -143,6 +148,57 @@ class ConsentTests(unittest.TestCase):
         self.assertEqual(report_result.returncode, 1)
         self.assertIn("Acceptance groups", report_result.stdout)
         self.assertIn(failure_text.strip(), report_result.stdout)
+
+    def test_operator_auth_seed_is_private_exact_and_append_only_for_generated_target(self):
+        helper = Path(__file__).parent / "policy" / "seed-operator-auth.py"
+        workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "pr-config-matrix.yml").read_text()
+        self.assertIn("tests/policy/seed-operator-auth.py) selected[policy]=1", workflow)
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture_root = Path(temporary) / "fixture"
+            config_dir = fixture_root / "config" / "baseharbor"
+            data_dir = fixture_root / "data"
+            fixture_root.mkdir(mode=0o700)
+            config_dir.mkdir(parents=True)
+            data_dir.mkdir()
+            for path in (fixture_root / "config", config_dir, data_dir):
+                path.chmod(0o700)
+            config_path = config_dir / "config.yaml"
+            original = (
+                "version: 1\n"
+                "default-target: ci-private-override\n"
+                "access:\n"
+                "    local-docker:\n"
+                "        provider: local\n"
+                "        reference: local\n"
+                "targets:\n"
+                "    ci-private-override:\n"
+                "        runtime:\n"
+                "            provider: docker\n"
+                "        access:\n"
+                "            reference: local-docker\n"
+                "        scope: default\n"
+            )
+            config_path.write_text(original)
+            config_path.chmod(0o600)
+            env = dict(os.environ, XDG_CONFIG_HOME=str(fixture_root / "config"),
+                       XDG_DATA_HOME=str(data_dir), BASEHARBOR_TEST_RUNTIME="docker",
+                       BASEHARBOR_TARGET="ci-private-override")
+            args = [sys.executable, str(helper), str(fixture_root), "ci-private-override", "dev",
+                    "https://localhost:24444/realms/demo-operator-test", "baha-ci-test", "36444"]
+            result = subprocess.run(args, env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            seeded = config_path.read_text()
+            self.assertTrue(seeded.startswith(original))
+            self.assertIn("        operator-auth:\n            dev:\n                provider: external-oidc\n", seeded)
+            self.assertIn("                issuer: https://localhost:24444/realms/demo-operator-test\n", seeded)
+            self.assertIn("                callback-port: 36444\n", seeded)
+
+            before = seeded
+            negative_env = dict(env, BASEHARBOR_STATE_DIR=str(fixture_root / "foreign-state"))
+            negative = subprocess.run(args, env=negative_env, capture_output=True, text=True, check=False)
+            self.assertNotEqual(negative.returncode, 0)
+            self.assertIn("BASEHARBOR_STATE_DIR selects a different state owner", negative.stderr)
+            self.assertEqual(config_path.read_text(), before)
 
     def test_recovery_atomic_bootstrap_does_not_enable_identity_or_management_ui(self):
         resources = json.loads((Path(__file__).parent / "gate-resources.json").read_text())
