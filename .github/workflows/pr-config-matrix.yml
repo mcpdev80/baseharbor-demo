@@ -68,7 +68,7 @@ jobs:
             fi
           done
           printf 'guided=%s\nowned_runtime_tests=%s\ngates=%s\n' "$guided" "$owned_runtime_tests" "${gates[*]}" >> "$GITHUB_OUTPUT"
-          if [[ "$guided" == false && ${#gates[@]} == 0 ]]; then
+          if [[ "$guided" == false && "$owned_runtime_tests" == false && ${#gates[@]} == 0 ]]; then
             echo "No affected Demo check for this exact documentation-only diff."
           fi
       - name: Run existing guided consent regressions at the exact Demo PR head
