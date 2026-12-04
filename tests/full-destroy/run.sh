@@ -15,13 +15,20 @@ test -s "$DEMO_ROOT/baseharbor.yaml"
 "$BAHA" app list --all-targets | tee "$ARTIFACT_DIR/full-destroy-before.txt"
 grep -q 'demo' "$ARTIFACT_DIR/full-destroy-before.txt"
 
+fixture_recovery="$XDG_DATA_HOME/baseharbor-recovery/$BASEHARBOR_TARGET/openbao-recovery.json"
+fixture_had_recovery=false
+if [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then
+  fixture_had_recovery=true
+fi
+
 run_consented "$BAHA" destroy --all --yes | tee "$ARTIFACT_DIR/full-destroy.txt"
 
-fixture_recovery="$XDG_DATA_HOME/baseharbor-recovery/$BASEHARBOR_TARGET/openbao-recovery.json"
-jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recovery" '
+jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recovery" \
+  --argjson fixture_had_recovery "$fixture_had_recovery" '
   . as $receipt |
   .destroyed == true and .all == true and .preview == false and
   any(.results[]; .status == "REMOVED") and
+  ($fixture_had_recovery == false or any(.results[]; .status == "DELETE")) and
   all(.results[];
     . as $row |
     .status == "REMOVED" or
@@ -35,8 +42,7 @@ jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recover
   )
 ' "$ARTIFACT_DIR/full-destroy.txt" >/dev/null
 
-if jq -e 'any(.results[]; .status == "DELETE")' "$ARTIFACT_DIR/full-destroy.txt" >/dev/null &&
-  { [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; }; then
+if [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then
   echo "Acknowledged fixture recovery file remains after full destroy: $fixture_recovery" >&2
   exit 1
 fi

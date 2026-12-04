@@ -274,7 +274,7 @@ class ConsentTests(unittest.TestCase):
 
     def test_full_destroy_requires_the_planned_recovery_file_to_be_removed(self):
         runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
-        receipt_check = "fixture_recovery=" + runner.split("\nfixture_recovery=", 1)[1].split(
+        receipt_check = "jq -e --arg target" + runner.split("\njq -e --arg target", 1)[1].split(
             "\n# Check the exact Target registry", 1
         )[0]
         with tempfile.TemporaryDirectory() as temporary:
@@ -294,14 +294,22 @@ class ConsentTests(unittest.TestCase):
             }
             environment = dict(os.environ, XDG_DATA_HOME=temporary, BASEHARBOR_TARGET=target, ARTIFACT_DIR=temporary)
 
-            def validate(candidate):
+            def validate(candidate, had_recovery=True):
                 (root / "full-destroy.txt").write_text(json.dumps(candidate))
-                return subprocess.run(["bash", "-ec", receipt_check], env=environment, capture_output=True, text=True)
+                return subprocess.run(
+                    ["bash", "-ec", receipt_check],
+                    env=dict(environment, fixture_recovery=str(recovery), fixture_had_recovery=json.dumps(had_recovery)),
+                    capture_output=True, text=True,
+                )
 
             result = validate(receipt)
             self.assertEqual(result.returncode, 0, result.stderr)
+            no_recovery = dict(receipt, results=[receipt["results"][2]], provider_change_plan={})
+            result = validate(no_recovery, had_recovery=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
             for label, candidate in {
                 "missing plan": dict(receipt, provider_change_plan={}),
+                "omitted deletion": no_recovery,
                 "missing removal": dict(receipt, results=[selected, receipt["results"][2]]),
                 "foreign removal": dict(receipt, results=[selected, dict(removed, target="other")]),
                 "unexpected deletion": dict(receipt, results=[dict(selected, detail="other path"), removed]),
