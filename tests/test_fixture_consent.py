@@ -139,15 +139,29 @@ class ConsentTests(unittest.TestCase):
 
     def test_connectivity_companion_up_uses_exact_fixture_consent_wrapper(self):
         runner = (Path(__file__).parent / "connectivity" / "run.sh").read_text()
-        self.assertIn('run_consented "$BAHA" up --yes > "$ARTIFACT_DIR/companion-up.txt"', runner)
-        self.assertNotIn('  "$BAHA" up --yes > "$ARTIFACT_DIR/companion-up.txt"', runner)
+        self.assertIn(
+            'run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" run_consented "$BAHA" up --yes',
+            runner,
+        )
+        self.assertNotIn('run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" "$BAHA" up --yes', runner)
 
     def test_reconciliation_apply_steps_use_fixture_consent_wrapper(self):
         runner = (Path(__file__).parent / "reconciliation" / "run.sh").read_text()
-        for output in ("reconcile-insync.txt", "reconcile-missing.txt"):
-            with self.subTest(output=output):
-                self.assertIn(f'run_consented "$BAHA" app apply > "$ARTIFACT_DIR/{output}"', runner)
-                self.assertNotIn(f'  "$BAHA" app apply > "$ARTIFACT_DIR/{output}"', runner)
+        self.assertIn('run_consented "$BAHA" app apply demo > "$ARTIFACT_DIR/reconcile-insync.txt"', runner)
+        self.assertIn('run_consented "$BAHA" app apply demo >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1', runner)
+        self.assertNotIn('  "$BAHA" app apply demo >', runner)
+
+    def test_full_destroy_checks_registry_and_pinned_cli_missing_target_result(self):
+        runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
+        self.assertIn('deployment_registry="$state_root/targets/$BASEHARBOR_TARGET/deployments"', runner)
+        self.assertIn('"$BAHA" --no-color app list --all-targets', runner)
+        self.assertIn('Error: target \\"$BASEHARBOR_TARGET\\" is not configured', runner)
+        self.assertIn('jq -e \'.destroyed == true and any(.results[]; .status == "REMOVED")\'', runner)
+        self.assertIn('if [ -e "$XDG_DATA_HOME/baseharbor" ]; then', runner)
+        self.assertIn('if [ -e "$XDG_CONFIG_HOME/baseharbor" ]; then', runner)
+        self.assertIn('is_target_container_name "baseharbor-pre-release-registry"', runner)
+        self.assertIn('is_target_container_name "bh-unrelated-target-demo-app"', runner)
+        self.assertIn('"${target_container_prefix}demo-app"', runner)
 
     def test_backup_restore_checks_topology_immediately_and_after_recovery(self):
         runner = (Path(__file__).parent / "backup-restore" / "run.sh").read_text()
@@ -493,13 +507,76 @@ class ConsentTests(unittest.TestCase):
                 self.assertFalse(fixture.candidate_already_immutable(change))
 
     def test_main_treats_immutable_reapply_as_success(self):
-        refusal = subprocess.CompletedProcess([], 1, b"", json.dumps(self.immutability_refusal()).encode())
-        success = subprocess.CompletedProcess([], 0, b"applied\n", b"")
-        replies = iter((refusal, success))
+        message = self.immutability_refusal()["error"]["message"]
+        refusal = subprocess.CompletedProcess([], 1, b"", f"Error\n  {message}\n".encode())
         seen_args = []
 
         def run(args, **_kwargs):
             seen_args.append(list(args))
+            return refusal
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            demo = root / "demo"
+            fixture_root = root / "fixture"
+            binary = root / "bin" / "baha"
+            for path in (demo, fixture_root / "data", fixture_root / "config", binary.parent):
+                path.mkdir(parents=True, exist_ok=True)
+            binary.write_text("fixture binary")
+            original_cwd = Path.cwd()
+            os.chdir(demo)
+            try:
+                with mock.patch.dict(os.environ, {
+                    "BASEHARBOR_DEMO_FIXTURE": str(fixture_root),
+                    "DEMO_ROOT": str(demo),
+                    "XDG_DATA_HOME": str(fixture_root / "data"),
+                    "XDG_CONFIG_HOME": str(fixture_root / "config"),
+                    "BAHA": str(binary),
+                }), mock.patch.object(sys, "argv", [str(root / "tests" / "fixture-consent.py"), str(binary), "app", "apply", "demo"]), \
+                     mock.patch.object(subprocess, "run", side_effect=run), \
+                     contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
+                     contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
+                    self.assertEqual(fixture.main(), 0)
+            finally:
+                os.chdir(original_cwd)
+        # The fixture recognized the exact Core human error and returned success
+        # directly (no re-run needed: a re-run would re-hit the gate).
+        self.assertEqual(len(seen_args), 1)
+        self.assertEqual(seen_args[0], [str(binary), "app", "apply", "demo", "--no-color"])
+
+    def test_app_apply_uses_pinned_plain_parser_and_current_provider_plan(self):
+        digest = "4" * 64
+        marker = (
+            "record deployment before mutation: candidate submission requires an "
+            "explicit operator/automation consent (--confirm-candidate); refusing to "
+            "record deployment state"
+        )
+        candidate = subprocess.CompletedProcess(
+            [], 1, b"", f"{marker}\n  Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n".encode()
+        )
+        plan = {
+            "version": "baseharbor.provider-impact/v1",
+            "target": "demo-docker",
+            "revision": "6" * 64,
+            "plan_id": "5" * 64,
+            "complete": False,
+            "confirmations_required": 2,
+            "destructive": False,
+            "attention": "Achtung",
+            "impacts": [{"operation": "add"}],
+        }
+        provider_refusal = subprocess.CompletedProcess(
+            [], 1,
+            ("BaseHarbor · demo · dev\n" + fixture._PROVIDER_PLAN_HEADER
+             + json.dumps(plan, indent=2) + "\n").encode(),
+            fixture._PROVIDER_PLAN_REFUSAL.encode(),
+        )
+        success = subprocess.CompletedProcess([], 0, b"applied\n", b"")
+        replies = iter((candidate, provider_refusal, success))
+        seen = []
+
+        def run(args, **kwargs):
+            seen.append((list(args), kwargs["env"].get("BASEHARBOR_PROVIDER_CHANGE_CONSENT")))
             return next(replies)
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -519,16 +596,148 @@ class ConsentTests(unittest.TestCase):
                     "XDG_DATA_HOME": str(fixture_root / "data"),
                     "XDG_CONFIG_HOME": str(fixture_root / "config"),
                     "BAHA": str(binary),
-                }), mock.patch.object(sys, "argv", [str(root / "tests" / "fixture-consent.py"), str(binary), "app", "apply"]), \
+                    "BASEHARBOR_TARGET": "demo-docker",
+                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "app", "apply", "demo"]), \
                      mock.patch.object(subprocess, "run", side_effect=run), \
                      contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
                      contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
                     self.assertEqual(fixture.main(), 0)
             finally:
                 os.chdir(original_cwd)
-        # The fixture recognized the immutability no-op and returned success
-        # directly (no re-run needed: a re-run would re-hit the gate).
-        self.assertEqual(len(seen_args), 1)
+
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(seen[0][0], [str(binary), "app", "apply", "demo", "--no-color"])
+        self.assertEqual(seen[1][0], [str(binary), "app", "apply", "demo", "--no-color", "--confirm-candidate", digest])
+        self.assertEqual(seen[2][0], seen[1][0])
+        self.assertIsNone(seen[1][1])
+        self.assertEqual(json.loads(seen[2][1]), {
+            "plan_id": "5" * 64, "first": True, "second": True, "delete_data": False,
+        })
+
+    def test_provider_plan_text_requires_exact_refusal_and_complete_current_frame(self):
+        plan = {
+            "version": "baseharbor.provider-impact/v1",
+            "target": "demo-docker",
+            "revision": "6" * 64,
+            "plan_id": "5" * 64,
+            "complete": False,
+            "attention": "Achtung",
+            "confirmations_required": 2,
+            "destructive": False,
+            "impacts": [{"operation": "add"}],
+        }
+        stdout = "Applying demo\n" + fixture._PROVIDER_PLAN_HEADER + json.dumps(plan, indent=2) + "\n"
+        accepted = fixture.provider_plan_from_text(stdout, fixture._PROVIDER_PLAN_REFUSAL, "demo-docker")
+        self.assertEqual(accepted, {
+            "plan_id": "5" * 64, "first": True, "second": True, "delete_data": False,
+        })
+
+        rejected = (
+            (stdout, "Error: approval required\n", "demo-docker"),
+            ("review\n" + json.dumps(plan) + "\n", fixture._PROVIDER_PLAN_REFUSAL, "demo-docker"),
+            (stdout + json.dumps(plan) + "\n", fixture._PROVIDER_PLAN_REFUSAL, "demo-docker"),
+            (stdout.replace('"target": "demo-docker"', '"target": "other"'),
+             fixture._PROVIDER_PLAN_REFUSAL, "demo-docker"),
+            (stdout.replace('"revision": "' + "6" * 64 + '"', '"revision": "stale"'),
+             fixture._PROVIDER_PLAN_REFUSAL, "demo-docker"),
+            (stdout.replace('"target": "demo-docker"', '"target": "demo-docker",\n  "target": "demo-docker"'),
+             fixture._PROVIDER_PLAN_REFUSAL, "demo-docker"),
+            (stdout + "Apply these changes? [y/N] y\n", fixture._PROVIDER_PLAN_REFUSAL, "demo-docker"),
+        )
+        for candidate_stdout, candidate_stderr, target in rejected:
+            with self.subTest(stderr=candidate_stderr, stdout=candidate_stdout[-80:]):
+                with self.assertRaises(ValueError):
+                    fixture.provider_plan_from_text(candidate_stdout, candidate_stderr, target)
+
+    def test_main_does_not_retry_unrelated_failure_with_plan_shaped_stdout(self):
+        plan = {
+            "version": "baseharbor.provider-impact/v1", "target": "demo-docker",
+            "revision": "6" * 64, "plan_id": "5" * 64, "complete": False,
+            "attention": "Achtung", "confirmations_required": 2, "destructive": False,
+            "impacts": [{"operation": "add"}],
+        }
+        refusal = subprocess.CompletedProcess(
+            [], 37, (fixture._PROVIDER_PLAN_HEADER + json.dumps(plan, indent=2) + "\n").encode(),
+            b"Error: unrelated deployment failure\n",
+        )
+        seen = []
+
+        def run(args, **kwargs):
+            seen.append((list(args), kwargs["env"].get("BASEHARBOR_PROVIDER_CHANGE_CONSENT")))
+            return refusal
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            demo = root / "demo"
+            fixture_root = root / "fixture"
+            binary = root / "bin" / "baha"
+            for path in (demo, fixture_root / "data", fixture_root / "config", binary.parent):
+                path.mkdir(parents=True, exist_ok=True)
+            binary.write_text("fixture binary")
+            original_cwd = Path.cwd()
+            os.chdir(demo)
+            try:
+                with mock.patch.dict(os.environ, {
+                    "BASEHARBOR_DEMO_FIXTURE": str(fixture_root), "DEMO_ROOT": str(demo),
+                    "XDG_DATA_HOME": str(fixture_root / "data"), "XDG_CONFIG_HOME": str(fixture_root / "config"),
+                    "BAHA": str(binary), "BASEHARBOR_TARGET": "demo-docker",
+                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "app", "apply", "demo"]), \
+                     mock.patch.object(subprocess, "run", side_effect=run), \
+                     contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
+                     contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
+                    self.assertEqual(fixture.main(), 37)
+            finally:
+                os.chdir(original_cwd)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0], [str(binary), "app", "apply", "demo", "--no-color"])
+        self.assertIsNone(seen[0][1])
+
+    def test_immutable_noop_precedes_plan_text_consent(self):
+        message = fixture.candidate_already_immutable_from_text
+        self.assertTrue(message("Error\n  candidate is already persisted with consent and is immutable; "
+                                "a second identical submission is refused, apply a changed source "
+                                "to record a new candidate\n"))
+        plan = {
+            "version": "baseharbor.provider-impact/v1", "target": "demo-docker",
+            "revision": "6" * 64, "plan_id": "5" * 64, "complete": False,
+            "attention": "Achtung", "confirmations_required": 2, "destructive": False, "impacts": [],
+        }
+        no_op = subprocess.CompletedProcess(
+            [], 1, (fixture._PROVIDER_PLAN_HEADER + json.dumps(plan, indent=2) + "\n").encode(),
+            ("Error\n  candidate is already persisted with consent and is immutable; "
+             "a second identical submission is refused, apply a changed source "
+             "to record a new candidate\n").encode(),
+        )
+        seen = []
+
+        def run(args, **kwargs):
+            seen.append((list(args), kwargs["env"].get("BASEHARBOR_PROVIDER_CHANGE_CONSENT")))
+            return no_op
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            demo = root / "demo"
+            fixture_root = root / "fixture"
+            binary = root / "bin" / "baha"
+            for path in (demo, fixture_root / "data", fixture_root / "config", binary.parent):
+                path.mkdir(parents=True, exist_ok=True)
+            binary.write_text("fixture binary")
+            original_cwd = Path.cwd()
+            os.chdir(demo)
+            try:
+                with mock.patch.dict(os.environ, {
+                    "BASEHARBOR_DEMO_FIXTURE": str(fixture_root), "DEMO_ROOT": str(demo),
+                    "XDG_DATA_HOME": str(fixture_root / "data"), "XDG_CONFIG_HOME": str(fixture_root / "config"),
+                    "BAHA": str(binary), "BASEHARBOR_TARGET": "demo-docker",
+                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "app", "apply", "demo"]), \
+                     mock.patch.object(subprocess, "run", side_effect=run), \
+                     contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
+                     contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
+                    self.assertEqual(fixture.main(), 0)
+            finally:
+                os.chdir(original_cwd)
+        self.assertEqual(len(seen), 1)
+        self.assertIsNone(seen[0][1])
 
     def test_explicit_installation_remainder_cannot_expand_or_retry_failed_mutation(self):
         first, second = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"

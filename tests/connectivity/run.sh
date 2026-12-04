@@ -27,12 +27,27 @@ cleanup_companion() {
 }
 trap cleanup_companion EXIT
 
+run_connectivity_step() {
+  local step="$1" output="$2" rc=0
+  shift 2
+  if "$@" >"$output" 2>&1; then
+    return 0
+  else
+    rc=$?
+  fi
+  echo "connectivity $step failed (rc=$rc)" >&2
+  cat "$output" >&2 || true
+  return "$rc"
+}
+
+# Keep each command's transcript, and report its real status before stopping.
+# Commands are dependent, so later setup must not continue after a failed step.
 (
   cd "$companion"
-  "$BAHA" app inspect . > "$ARTIFACT_DIR/companion-inspect.txt"
-  "$BAHA" app init --quick --json > "$ARTIFACT_DIR/companion-init.json"
-  run_consented "$BAHA" up --yes > "$ARTIFACT_DIR/companion-up.txt"
-  "$BAHA" app doctor > "$ARTIFACT_DIR/companion-doctor.txt"
+  run_connectivity_step inspect "$ARTIFACT_DIR/companion-inspect.txt" "$BAHA" app inspect .
+  run_connectivity_step init "$ARTIFACT_DIR/companion-init.json" "$BAHA" app init --quick --json
+  run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" run_consented "$BAHA" up --yes
+  run_connectivity_step doctor "$ARTIFACT_DIR/companion-doctor.txt" "$BAHA" app doctor
 )
 grep -q '^READY' "$ARTIFACT_DIR/companion-doctor.txt"
 companion_app_name="$(awk '/^[[:space:]]*name:[[:space:]]*/ {sub(/^[[:space:]]*name:[[:space:]]*/, ""); gsub(/["'\'' ]/, ""); print; exit}' "$companion/baseharbor.yaml")"

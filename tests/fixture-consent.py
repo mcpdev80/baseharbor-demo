@@ -16,6 +16,11 @@ def current_consent(value):
         raise ValueError("not a current provider-plan refusal")
     details = error.get("details", {})
     plan = details.get("scope", details)
+    return consent_for_plan(plan)
+
+
+def consent_for_plan(plan):
+    """Validate the immutable provider-impact plan before acknowledging it."""
     if plan.get("version") not in {"baseharbor.provider-impact/v1", "baseharbor.provider-impact-scope/v1"}:
         raise ValueError("unsupported impact contract")
     if not re.fullmatch(r"[0-9a-f]{64}", plan.get("plan_id", "")):
@@ -28,6 +33,52 @@ def current_consent(value):
     if (plan["destructive"] or not plan["complete"] or plan.get("attention")) and count != 2:
         raise ValueError("incomplete consequence needs two stages")
     return {"plan_id": plan["plan_id"], "first": True, "second": count == 2, "delete_data": plan["destructive"]}
+
+
+_PROVIDER_PLAN_HEADER = "Achtung: review the concrete consequences and required acknowledgements below.\n"
+_PROVIDER_PLAN_REFUSAL = (
+    "Error\n"
+    "  provider change: impact-confirmation-required\n"
+    "\n"
+    "What to do\n"
+    "  Review the current concrete provider impact plan and explicitly acknowledge its required stages; data deletion requires separate explicit consent.\n"
+)
+
+
+def provider_plan_from_text(stdout_text, stderr_text, expected_target):
+    """Read one current Core plan only alongside its exact human consent refusal."""
+    if stderr_text != _PROVIDER_PLAN_REFUSAL:
+        raise ValueError("stderr is not Core's exact provider-consent refusal")
+    if stdout_text.count(_PROVIDER_PLAN_HEADER) != 1:
+        raise ValueError("stdout does not contain one framed provider-impact plan")
+    _, framed = stdout_text.split(_PROVIDER_PLAN_HEADER, 1)
+    if not framed.startswith("{"):
+        raise ValueError("provider-impact frame has no JSON object")
+    def reject_duplicate_keys(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError(f"duplicate provider-plan field: {key}")
+            value[key] = item
+        return value
+
+    decoder = json.JSONDecoder(object_pairs_hook=reject_duplicate_keys)
+    plan, end = decoder.raw_decode(framed)
+    if framed[end:].strip():
+        raise ValueError("provider-impact frame contains trailing output")
+    if not isinstance(plan, dict):
+        raise ValueError("provider-impact frame is not an object")
+    if plan.get("version") != "baseharbor.provider-impact/v1":
+        raise ValueError("unsupported human provider-impact contract")
+    if plan.get("target") != expected_target:
+        raise ValueError("provider-impact target is not the selected fixture target")
+    if not re.fullmatch(r"[0-9a-f]{64}", plan.get("revision", "")):
+        raise ValueError("provider-impact plan has no current revision")
+    if not isinstance(plan.get("attention"), str) or not plan["attention"].strip():
+        raise ValueError("provider-impact frame is missing its attention marker")
+    if not isinstance(plan.get("impacts"), list) or not plan["impacts"]:
+        raise ValueError("provider-impact frame is missing its impact list")
+    return consent_for_plan(plan)
 
 
 def candidate_confirmation(value):
@@ -104,6 +155,16 @@ def candidate_already_immutable(value):
             "to record a new candidate"
         )
     )
+
+
+def candidate_already_immutable_from_text(stderr_text):
+    """Accept only Core's exact human-rendered immutable-candidate no-op."""
+    message = (
+        "candidate is already persisted with consent and is immutable; "
+        "a second identical submission is refused, apply a changed source "
+        "to record a new candidate"
+    )
+    return stderr_text.strip() == "Error\n  " + message
 
 
 def set_candidate_confirmation(args, digest):
@@ -191,8 +252,13 @@ def main():
     args = sys.argv[1:]
     if not args or Path(args[0]).resolve() != Path(os.environ["BAHA"]).resolve():
         raise ValueError("only selected Core binary may acknowledge fixture plans")
-    if "--json" not in args:
+    # The pinned Core `app apply` parser accepts at most one optional NAME and
+    # has no JSON-output option. Appending --json there makes it the NAME.
+    app_apply = len(args) >= 3 and args[1:3] == ["app", "apply"]
+    if not app_apply and "--json" not in args:
         args.append("--json")
+    if app_apply and "--no-color" not in args:
+        args.append("--no-color")
     env = dict(os.environ)
     env.pop("BASEHARBOR_PROVIDER_CHANGE_CONSENT", None)
     result = subprocess.run(args, env=env, capture_output=True, timeout=900)
@@ -212,7 +278,21 @@ def main():
                     result.stderr.decode("utf-8", "replace")
                 )
             except (ValueError, TypeError, AttributeError):
-                break
+                stderr_text = result.stderr.decode("utf-8", "replace")
+                if candidate_already_immutable_from_text(stderr_text):
+                    print("isolated-demo-fixture: re-apply over already-ready candidate is a no-op; prior consent preserved", file=sys.stderr)
+                    return 0
+                try:
+                    consent = provider_plan_from_text(
+                        result.stdout.decode("utf-8", "replace"), stderr_text,
+                        os.environ["BASEHARBOR_TARGET"],
+                    )
+                except (ValueError, TypeError, AttributeError):
+                    break
+                env["BASEHARBOR_PROVIDER_CHANGE_CONSENT"] = json.dumps(consent)
+                print("isolated-demo-fixture: acknowledge the exact current provider-impact plan", file=sys.stderr)
+                result = subprocess.run(args, env=env, capture_output=True, timeout=900)
+                continue
             args = set_candidate_confirmation(args, digest)
             print("isolated-demo-fixture: acknowledge the exact current application source candidate", file=sys.stderr)
             result = subprocess.run(args, env=env, capture_output=True, timeout=900)

@@ -6,7 +6,7 @@ section "Reconciliation"
 
 (
   cd "$DEMO_ROOT"
-  run_consented "$BAHA" app apply > "$ARTIFACT_DIR/reconcile-insync.txt"
+  run_consented "$BAHA" app apply demo > "$ARTIFACT_DIR/reconcile-insync.txt"
 )
 pass "Reconciliation IN_SYNC -> NOOP" "repeated apply converged"
 
@@ -15,10 +15,27 @@ target_slug="${target//./-}"
 project="bh-${target_slug}-demo-dev"
 remove_managed_service_for_reconcile demo-app "$project"
 
+# NOTE (w198 demo fixture fix-forward, #1842): keep apply and doctor transcripts separate and
+# report the failing command's real status. With `set -e`, an unguarded command exits before a
+# following `$?` assignment can run.
 (
   cd "$DEMO_ROOT"
-  run_consented "$BAHA" app apply > "$ARTIFACT_DIR/reconcile-missing.txt"
-  "$BAHA" app doctor > "$ARTIFACT_DIR/reconcile-missing-doctor.txt"
+  if run_consented "$BAHA" app apply demo >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1; then
+    :
+  else
+    apply_rc=$?
+    echo "reconcile apply failed (rc=$apply_rc)" >&2
+    cat "$ARTIFACT_DIR/reconcile-missing.txt" >&2 || true
+    exit "$apply_rc"
+  fi
+  if "$BAHA" app doctor >"$ARTIFACT_DIR/reconcile-missing-doctor.txt" 2>&1; then
+    :
+  else
+    doctor_rc=$?
+    echo "reconcile doctor failed (rc=$doctor_rc)" >&2
+    cat "$ARTIFACT_DIR/reconcile-missing-doctor.txt" >&2 || true
+    exit "$doctor_rc"
+  fi
 )
 grep -q '^READY' "$ARTIFACT_DIR/reconcile-missing-doctor.txt"
 pass "Reconciliation MISSING -> CREATE" "missing workload recreated"
