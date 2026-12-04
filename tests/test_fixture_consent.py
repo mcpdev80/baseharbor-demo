@@ -44,9 +44,12 @@ class ConsentTests(unittest.TestCase):
             self.assertEqual(failed.stdout, b"partial")
             self.assertEqual(failed_artifact.read_bytes(), b"partial")
 
-    def test_policy_gate_has_secret_safe_unexpected_error_diagnostic(self):
+    def test_policy_gate_uses_dev_environment_and_secret_safe_diagnostic(self):
         runner = (Path(__file__).parent / "policy" / "run.sh").read_text()
+        test_idp = (Path(__file__).parent / "policy" / "operator-test-certificate.sh").read_text()
         self.assertIn('policy_org="$ARTIFACT_DIR/policy-organization"', runner)
+        self.assertIn("policy_environment=dev", runner)
+        self.assertIn('operator_test_idp_setup "$policy_environment"', runner)
         self.assertIn("organization: demo-policy", runner)
         self.assertIn("operation: read", runner)
         self.assertIn("operations: [read]", runner)
@@ -57,10 +60,23 @@ class ConsentTests(unittest.TestCase):
         self.assertIn('if [ -n "${CI:-}" ]; then', runner)
         self.assertIn("operator_test_idp_setup", runner)
         self.assertIn("operator_test_idp_cleanup", runner)
-        test_idp = (Path(__file__).parent / "policy" / "operator-test-certificate.sh").read_text()
+        self.assertIn('local operator_runtime="${BASEHARBOR_TEST_RUNTIME:-docker}"', test_idp)
+        self.assertIn('"$operator_runtime" run --detach --cidfile "$cidfile" --name "$name"', test_idp)
+        self.assertIn('--label io.baseharbor.test-fixture=baseharbor-operator-idp', test_idp)
+        self.assertIn('--label "io.baseharbor.test-fixture-id=$fixture_id"', test_idp)
+        self.assertIn('"$operator_runtime" logs "$name"', test_idp)
+        self.assertNotIn('docker run --detach', test_idp)
+        self.assertIn('"$runtime" container rm --force "$owner_id"', test_idp)
+        self.assertIn('same-name container has no matching fixture ownership label; leaving it untouched', test_idp)
+        self.assertIn('local operator_environment="${1:-dev}"', test_idp)
+        self.assertIn('"$BAHA" login -e "$operator_environment" --no-browser', test_idp)
+        self.assertNotIn('"$BAHA" login -e test --no-browser', test_idp)
+        self.assertIn('grep -Fxq "Target: $BASEHARBOR_TARGET"', test_idp)
+        self.assertIn('grep -Fxq "Environment: $operator_environment"', test_idp)
+        self.assertIn('grep -Fxq "Authenticated operator: $user_id"', test_idp)
         self.assertIn('BASEHARBOR_OPERATOR_OIDC_ISSUER="$realm_url"', test_idp)
         self.assertIn("BASEHARBOR_OPERATOR_OIDC_CLIENT_ID=baha-ci-test", test_idp)
-        self.assertIn('"$BAHA" login -e test --no-browser', test_idp)
+        self.assertIn('"$BAHA" login -e "$operator_environment" --no-browser', test_idp)
         self.assertIn('--cert "$BASEHARBOR_OPERATOR_TEST_CERT_FILE"', test_idp)
         self.assertIn('--key "$BASEHARBOR_OPERATOR_TEST_KEY_FILE"', test_idp)
         self.assertIn('"auth-x509-client-username-form"', test_idp)
@@ -139,6 +155,8 @@ class ConsentTests(unittest.TestCase):
 
     def test_connectivity_companion_up_uses_exact_fixture_consent_wrapper(self):
         runner = (Path(__file__).parent / "connectivity" / "run.sh").read_text()
+        self.assertIn('operator_test_idp_setup dev', runner)
+        self.assertIn('operator_test_idp_cleanup', runner)
         self.assertIn(
             'run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" run_consented "$BAHA" up --yes',
             runner,
@@ -147,21 +165,208 @@ class ConsentTests(unittest.TestCase):
 
     def test_reconciliation_apply_steps_use_fixture_consent_wrapper(self):
         runner = (Path(__file__).parent / "reconciliation" / "run.sh").read_text()
+        self.assertIn('operator_test_idp_setup dev', runner)
+        self.assertIn('operator_test_idp_cleanup', runner)
         self.assertIn('run_consented "$BAHA" app apply demo > "$ARTIFACT_DIR/reconcile-insync.txt"', runner)
         self.assertIn('run_consented "$BAHA" app apply demo >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1', runner)
         self.assertNotIn('  "$BAHA" app apply demo >', runner)
 
-    def test_full_destroy_checks_registry_and_pinned_cli_missing_target_result(self):
+    def test_full_destroy_uses_exact_owner_labels_and_fails_closed_on_listing_errors(self):
         runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
+        self.assertIn('operator_test_idp_setup dev', runner)
+        self.assertIn('operator_test_idp_cleanup', runner)
         self.assertIn('deployment_registry="$state_root/targets/$BASEHARBOR_TARGET/deployments"', runner)
-        self.assertIn('"$BAHA" --no-color app list --all-targets', runner)
-        self.assertIn('Error: target \\"$BASEHARBOR_TARGET\\" is not configured', runner)
-        self.assertIn('jq -e \'.destroyed == true and any(.results[]; .status == "REMOVED")\'', runner)
+        self.assertIn('"$BAHA" app list --all-targets | tee "$ARTIFACT_DIR/full-destroy-before.txt"', runner)
+        self.assertNotIn('"$BAHA" --no-color app list --all-targets', runner)
+        self.assertNotIn('Error: target \\"$BASEHARBOR_TARGET\\" is not configured', runner)
+        self.assertIn('.destroyed == true and .all == true and .preview == false', runner)
+        self.assertIn('.status == "PRESERVED" and .resource == "external recovery file"', runner)
         self.assertIn('if [ -e "$XDG_DATA_HOME/baseharbor" ]; then', runner)
         self.assertIn('if [ -e "$XDG_CONFIG_HOME/baseharbor" ]; then', runner)
-        self.assertIn('is_target_container_name "baseharbor-pre-release-registry"', runner)
-        self.assertIn('is_target_container_name "bh-unrelated-target-demo-app"', runner)
-        self.assertIn('"${target_container_prefix}demo-app"', runner)
+        self.assertIn('is_target_compose_project "bh-${target_resource_slug}-west-demo-dev"', runner)
+        self.assertIn('target_core_compose_project="bh-${target_resource_slug}-core-shared"', runner)
+        self.assertIn('target_demo_compose_project="bh-${target_resource_slug}-demo-dev"', runner)
+        self.assertIn('target_dev_gateway_compose_project="bh-${target_resource_slug}-dev-gateway-dev"', runner)
+        self.assertIn('is_target_compose_project "$docker_project"', runner)
+        self.assertIn('is_target_compose_project "$podman_project"', runner)
+        self.assertIn('container_names="$("$BASEHARBOR_TEST_RUNTIME" container ls -a --format', runner)
+        self.assertIn('network_names="$("$BASEHARBOR_TEST_RUNTIME" network ls --format', runner)
+        self.assertIn('volume_names="$("$BASEHARBOR_TEST_RUNTIME" volume ls --format', runner)
+        self.assertEqual(runner.count('full-destroy inventory is unverified'), 6)
+        self.assertIn('container inspect --format', runner)
+        self.assertIn('network inspect --format', runner)
+        self.assertIn('volume inspect --format', runner)
+
+        scope_body = runner.split("is_target_compose_project() {", 1)[1].split("\n}", 1)[0]
+        for target_slug in ("atomic-docker-full-destroy", "atomic-podman-full-destroy"):
+            script = "\n".join((
+                f'target_resource_slug="{target_slug}"',
+                'target_compose_project="bh-${target_resource_slug}-shared"',
+                'target_core_compose_project="bh-${target_resource_slug}-core-shared"',
+                'target_demo_compose_project="bh-${target_resource_slug}-demo-dev"',
+                'target_dev_gateway_compose_project="bh-${target_resource_slug}-dev-gateway-dev"',
+                "is_target_compose_project() {" + scope_body + "\n}",
+                'is_target_compose_project "bh-${target_resource_slug}-shared"',
+                'is_target_compose_project "bh-${target_resource_slug}-core-shared"',
+                'is_target_compose_project "bh-${target_resource_slug}-demo-dev"',
+                'is_target_compose_project "bh-${target_resource_slug}-dev-gateway-dev"',
+                '! is_target_compose_project "bh-${target_resource_slug}-west-demo-dev"',
+                '! is_target_compose_project "bh-unrelated-target-demo-app"',
+            ))
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, f"{target_slug}: {result.stderr}")
+
+    def test_operator_idp_cleanup_removes_verified_full_id_and_private_state(self):
+        helper = Path(__file__).parent / "policy" / "operator-test-certificate.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bindir = root / "bin"
+            bindir.mkdir()
+            present = root / "container-present"
+            present.touch()
+            container_id = "a" * 64
+            fixture_id = "b" * 32
+            container_name = "bh-operator-test-idp-unit"
+            runtime_log = root / "runtime.log"
+            fake_runtime = bindir / "podman"
+            fake_runtime.write_text(
+                "#!/usr/bin/env bash\n"
+                'printf "%s\\n" "$*" >> "$RUNTIME_LOG"\n'
+                'case "$1/$2" in\n'
+                '  container/ls) [ ! -e "$RUNTIME_PRESENT" ] || printf "%s|%s\\n" "$RUNTIME_ID" "$RUNTIME_NAME" ;;\n'
+                '  container/inspect) printf "%s|baseharbor-operator-idp|%s\\n" "$RUNTIME_ID" "$FIXTURE_ID" ;;\n'
+                '  container/rm) [ "$3" = --force ] && [ "$4" = "$RUNTIME_ID" ] || exit 28; [ "${FAIL_RM:-0}" != 1 ] || exit 29; rm -f "$RUNTIME_PRESENT" ;;\n'
+                '  *) exit 2 ;;\n'
+                'esac\n'
+            )
+            fake_runtime.chmod(0o755)
+            private_state = root / "private-state"
+            private_state.mkdir()
+            (private_state / "operator.key").write_text("ephemeral")
+            env = os.environ.copy()
+            env.update({
+                "PATH": f"{bindir}:{env['PATH']}",
+                "RUNTIME_LOG": str(runtime_log),
+                "RUNTIME_PRESENT": str(present),
+                "RUNTIME_NAME": container_name,
+                "RUNTIME_ID": container_id,
+                "FIXTURE_ID": fixture_id,
+                "OPERATOR_TEST_IDP_NAME": container_name,
+                "OPERATOR_TEST_IDP_RUNTIME": "podman",
+                "OPERATOR_TEST_IDP_FIXTURE_ID": fixture_id,
+                "OPERATOR_TEST_IDP_CONTAINER_ID": container_id,
+                "OPERATOR_TEST_IDP_DIR": str(private_state),
+                "BASEHARBOR_TEST_RUNTIME": "podman",
+            })
+            command = (
+                f'source "{helper}"; '
+                'export OPERATOR_TEST_IDP_NAME OPERATOR_TEST_IDP_RUNTIME OPERATOR_TEST_IDP_DIR; '
+                'operator_test_idp_cleanup'
+            )
+            result = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(present.exists())
+            self.assertFalse(private_state.exists())
+            lines = runtime_log.read_text().splitlines()
+            self.assertEqual(len(lines), 4)
+            self.assertIn("container ls -a --no-trunc --format", lines[0])
+            self.assertIn("container inspect --format", lines[1])
+            self.assertEqual(lines[2], f"container rm --force {container_id}")
+            self.assertIn("container ls -a --no-trunc --format", lines[3])
+
+    def test_operator_idp_cleanup_preserves_gate_failure_when_removal_fails(self):
+        helper = Path(__file__).parent / "policy" / "operator-test-certificate.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bindir = root / "bin"
+            bindir.mkdir()
+            present = root / "container-present"
+            present.touch()
+            container_id = "c" * 64
+            fixture_id = "d" * 32
+            container_name = "bh-operator-test-idp-unit"
+            fake_runtime = bindir / "podman"
+            fake_runtime.write_text(
+                "#!/usr/bin/env bash\n"
+                'case "$1/$2" in\n'
+                '  container/ls) [ ! -e "$RUNTIME_PRESENT" ] || printf "%s|%s\\n" "$RUNTIME_ID" "$RUNTIME_NAME" ;;\n'
+                '  container/inspect) printf "%s|baseharbor-operator-idp|%s\\n" "$RUNTIME_ID" "$FIXTURE_ID" ;;\n'
+                '  container/rm) exit 29 ;;\n'
+                '  *) exit 2 ;;\n'
+                'esac\n'
+            )
+            fake_runtime.chmod(0o755)
+            private_state = root / "private-state"
+            private_state.mkdir()
+            (private_state / "operator.key").write_text("ephemeral")
+            env = os.environ.copy()
+            env.update({
+                "PATH": f"{bindir}:{env['PATH']}",
+                "RUNTIME_PRESENT": str(present),
+                "RUNTIME_NAME": container_name,
+                "RUNTIME_ID": container_id,
+                "FIXTURE_ID": fixture_id,
+                "OPERATOR_TEST_IDP_NAME": container_name,
+                "OPERATOR_TEST_IDP_RUNTIME": "podman",
+                "OPERATOR_TEST_IDP_FIXTURE_ID": fixture_id,
+                "OPERATOR_TEST_IDP_CONTAINER_ID": container_id,
+                "OPERATOR_TEST_IDP_DIR": str(private_state),
+            })
+            command = (
+                f'source "{helper}"; '
+                'export OPERATOR_TEST_IDP_NAME OPERATOR_TEST_IDP_RUNTIME OPERATOR_TEST_IDP_FIXTURE_ID OPERATOR_TEST_IDP_CONTAINER_ID OPERATOR_TEST_IDP_DIR; '
+                'trap operator_test_idp_cleanup EXIT; exit 37'
+            )
+            result = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 37)
+            self.assertIn("preserving original acceptance failure (exit 37)", result.stderr)
+            self.assertFalse(private_state.exists())
+
+    def test_operator_idp_setup_collision_preserves_foreign_container(self):
+        helper = Path(__file__).parent / "policy" / "operator-test-certificate.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bindir = root / "bin"
+            bindir.mkdir()
+            runtime_log = root / "runtime.log"
+            runtime_name_file = root / "runtime-name"
+            foreign_present = root / "foreign-container-present"
+            foreign_present.touch()
+            foreign_id = "e" * 64
+            fake_runtime = bindir / "podman"
+            fake_runtime.write_text(
+                "#!/usr/bin/env bash\n"
+                'printf "%s\\n" "$*" >> "$RUNTIME_LOG"\n'
+                'case "$1/$2" in\n'
+                '  run/*) while (($#)); do if [ "$1" = --name ]; then printf "%s\\n" "$2" > "$RUNTIME_NAME_FILE"; fi; shift; done; exit 125 ;;\n'
+                '  container/ls) [ ! -e "$FOREIGN_PRESENT" ] || printf "%s|%s\\n" "$FOREIGN_ID" "$(cat "$RUNTIME_NAME_FILE")" ;;\n'
+                '  container/inspect) printf "%s|someone-else|not-this-fixture\\n" "$FOREIGN_ID" ;;\n'
+                '  container/rm) echo "unexpected removal" >> "$RUNTIME_LOG"; exit 90 ;;\n'
+                '  *) exit 2 ;;\n'
+                'esac\n'
+            )
+            fake_runtime.chmod(0o755)
+            env = os.environ.copy()
+            env.update({
+                "PATH": f"{bindir}:{env['PATH']}",
+                "RUNTIME_LOG": str(runtime_log),
+                "RUNTIME_NAME_FILE": str(runtime_name_file),
+                "FOREIGN_PRESENT": str(foreign_present),
+                "FOREIGN_ID": foreign_id,
+                "BASEHARBOR_TEST_RUNTIME": "podman",
+                "RUNNER_TEMP": str(root),
+                "BASEHARBOR_TARGET": "demo-podman",
+            })
+            command = (
+                f'source "{helper}"; '
+                'trap operator_test_idp_cleanup EXIT; '
+                'operator_test_idp_setup dev'
+            )
+            result = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 125, result.stderr)
+            self.assertTrue(foreign_present.exists())
+            self.assertNotIn("container/rm", runtime_log.read_text())
+            self.assertIn("same-name container has no matching fixture ownership label; leaving it untouched", result.stderr)
 
     def test_backup_restore_checks_topology_immediately_and_after_recovery(self):
         runner = (Path(__file__).parent / "backup-restore" / "run.sh").read_text()

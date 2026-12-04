@@ -1,27 +1,44 @@
 #!/usr/bin/env bash
-# Provision a disposable Keycloak issuer and authenticate the policy test
-# operator with a CA-signed client certificate over OIDC Authorization Code +
-# PKCE. This fixture is called only from the CI-marked policy gate.
+# Provision a disposable Keycloak issuer and authenticate a CI test operator
+# with a CA-signed client certificate over OIDC Authorization Code + PKCE.
+# Policy, connectivity, reconciliation, and full-destroy gates use this fixture.
 set -euo pipefail
 
 operator_test_idp_setup() {
-  command -v docker >/dev/null && command -v openssl >/dev/null && command -v curl >/dev/null || {
-    echo "CI test-certificate login requires Docker, OpenSSL, and curl." >&2
+  local operator_environment="${1:-dev}"
+  case "$operator_environment" in
+    dev|test) ;;
+    *) echo "Unsupported operator test environment: $operator_environment" >&2; return 2 ;;
+  esac
+  local operator_runtime="${BASEHARBOR_TEST_RUNTIME:-docker}"
+  case "$operator_runtime" in
+    docker|podman) ;;
+    *) echo "Unsupported operator test runtime: $operator_runtime" >&2; return 2 ;;
+  esac
+  command -v "$operator_runtime" >/dev/null && command -v openssl >/dev/null && command -v curl >/dev/null || {
+    echo "CI test-certificate login requires $operator_runtime, OpenSSL, and curl." >&2
     return 2
   }
   local suffix port callback_port name image dir password token base realm_url execution auth_url login_pid user_id
+  local fixture_id cidfile container_id inspected_id
   suffix="${BASHPID:-$$}"
   port=$((24000 + (suffix % 12000)))
   callback_port=$((36000 + (suffix % 20000)))
-  name="bh-operator-test-idp-${suffix}"
+  fixture_id="$(openssl rand -hex 16)"
+  name="bh-operator-test-idp-${suffix}-${fixture_id}"
   image="quay.io/keycloak/keycloak:26.8.0@sha256:b0f60d489d51c5d113390bdf5461d4c06e6051be026c05549f2e1e10ec352bcc"
   dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/baseharbor-operator-idp.XXXXXX")"
+  cidfile="$dir/container.cid"
   password="test-only-${suffix}-$(openssl rand -hex 12)"
   realm_url="https://localhost:${port}/realms/demo-operator-test"
   base="https://localhost:${port}/admin/realms"
   OPERATOR_TEST_IDP_DIR="${dir}"
   OPERATOR_TEST_IDP_NAME="${name}"
-  export OPERATOR_TEST_IDP_DIR OPERATOR_TEST_IDP_NAME
+  OPERATOR_TEST_IDP_RUNTIME="$operator_runtime"
+  OPERATOR_TEST_IDP_FIXTURE_ID="$fixture_id"
+  OPERATOR_TEST_IDP_CIDFILE="$cidfile"
+  export OPERATOR_TEST_IDP_DIR OPERATOR_TEST_IDP_NAME OPERATOR_TEST_IDP_RUNTIME
+  export OPERATOR_TEST_IDP_FIXTURE_ID OPERATOR_TEST_IDP_CIDFILE
   chmod 0700 "$dir"
 
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$dir/ca.key" -out "$dir/ca.pem" -days 1 -subj '/CN=BaseHarbor ephemeral operator-test CA' >/dev/null 2>&1
@@ -42,7 +59,10 @@ operator_test_idp_setup() {
   chmod 0644 "$dir/server.key"
   chmod 0644 "$dir/server.pem"
 
-  docker run --detach --name "$name" --publish "127.0.0.1:${port}:8443" \
+  "$operator_runtime" run --detach --cidfile "$cidfile" --name "$name" \
+    --label io.baseharbor.test-fixture=baseharbor-operator-idp \
+    --label "io.baseharbor.test-fixture-id=$fixture_id" \
+    --publish "127.0.0.1:${port}:8443" \
     --env KC_BOOTSTRAP_ADMIN_USERNAME=admin --env "KC_BOOTSTRAP_ADMIN_PASSWORD=$password" \
     --env KC_HTTPS_CERTIFICATE_FILE=/opt/keycloak/conf/server.pem \
     --env KC_HTTPS_CERTIFICATE_KEY_FILE=/opt/keycloak/conf/server.key \
@@ -53,12 +73,23 @@ operator_test_idp_setup() {
     --volume "$dir/ca.pem:/opt/keycloak/conf/ca.pem:ro" \
     quay.io/keycloak/keycloak:26.8.0@sha256:b0f60d489d51c5d113390bdf5461d4c06e6051be026c05549f2e1e10ec352bcc start-dev --https-port=8443 >/dev/null
 
+  if ! container_id="$(cat -- "$cidfile")" || ! [[ "$container_id" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "CI test Keycloak cidfile did not contain a full container ID." >&2
+    return 1
+  fi
+  if ! inspected_id="$(operator_test_idp_owned_container_id "$container_id")" || [ "$inspected_id" != "$container_id" ]; then
+    echo "CI test Keycloak container did not match its cidfile and ownership labels." >&2
+    return 1
+  fi
+  OPERATOR_TEST_IDP_CONTAINER_ID="$container_id"
+  export OPERATOR_TEST_IDP_CONTAINER_ID
+
   local ready=0
   for _ in $(seq 1 90); do
     if curl --silent --fail --cacert "$dir/ca.pem" "https://localhost:${port}/realms/master/.well-known/openid-configuration" >/dev/null 2>&1; then ready=1; break; fi
     sleep 2
   done
-  [ "$ready" = 1 ] || { echo "CI test Keycloak did not become ready." >&2; docker logs "$name" >&2 || true; return 1; }
+  [ "$ready" = 1 ] || { echo "CI test Keycloak did not become ready." >&2; "$operator_runtime" logs "$name" >&2 || true; return 1; }
   token="$(curl --silent --show-error --cacert "$dir/ca.pem" --data-urlencode grant_type=password --data-urlencode client_id=admin-cli --data-urlencode username=admin --data-urlencode "password=$password" "https://localhost:${port}/realms/master/protocol/openid-connect/token" | jq -er .access_token)"
   curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"realm":"demo-operator-test","enabled":true,"registrationAllowed":false}' "$base" >/dev/null
   curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"username":"ci-test-operator","email":"ci-test-operator@example.invalid","firstName":"CI","lastName":"Operator","enabled":true,"emailVerified":true}' "$base/demo-operator-test/users" >/dev/null
@@ -80,7 +111,7 @@ operator_test_idp_setup() {
   export BASEHARBOR_NO_BROWSER=1
   export BASEHARBOR_OPERATOR_TEST_CERT_FILE="$dir/operator.pem"
   export BASEHARBOR_OPERATOR_TEST_KEY_FILE="$dir/operator.key"
-  "$BAHA" login -e test --no-browser >"$dir/login.log" 2>&1 &
+  "$BAHA" login -e "$operator_environment" --no-browser >"$dir/login.log" 2>&1 &
   login_pid=$!
   auth_url=""
   for _ in $(seq 1 40); do
@@ -96,10 +127,136 @@ operator_test_idp_setup() {
   # here with curl presenting the ephemeral test certificate to Keycloak.
   curl --silent --show-error --fail --location --max-redirs 5 --cacert "$dir/ca.pem" --cert "$BASEHARBOR_OPERATOR_TEST_CERT_FILE" --key "$BASEHARBOR_OPERATOR_TEST_KEY_FILE" "$auth_url" >/dev/null
   wait "$login_pid" || { cat "$dir/login.log" >&2; return 1; }
-  grep -Fq "Authenticated operator: $user_id" "$dir/login.log" || { echo "baha authenticated as an unexpected operator." >&2; cat "$dir/login.log" >&2; return 1; }
+  grep -Fxq "Authenticated operator: $user_id" "$dir/login.log" \
+    && grep -Fxq "Target: $BASEHARBOR_TARGET" "$dir/login.log" \
+    && grep -Fxq "Environment: $operator_environment" "$dir/login.log" \
+    || { echo "baha authenticated with an unexpected subject, Target, or environment." >&2; cat "$dir/login.log" >&2; return 1; }
+}
+
+operator_test_idp_owned_container_id() {
+  local reference="$1"
+  local runtime="${OPERATOR_TEST_IDP_RUNTIME:-${BASEHARBOR_TEST_RUNTIME:-docker}}"
+  local record observed_id fixture_label fixture_id
+  [ -n "${OPERATOR_TEST_IDP_FIXTURE_ID:-}" ] || return 2
+  record="$("$runtime" container inspect --format '{{.Id}}|{{ index .Config.Labels "io.baseharbor.test-fixture" }}|{{ index .Config.Labels "io.baseharbor.test-fixture-id" }}' "$reference")" || return 1
+  IFS='|' read -r observed_id fixture_label fixture_id <<< "$record"
+  [[ "$observed_id" =~ ^[0-9a-f]{64}$ ]] \
+    && [ "$fixture_label" = "baseharbor-operator-idp" ] \
+    && [ "$fixture_id" = "$OPERATOR_TEST_IDP_FIXTURE_ID" ] || return 2
+  printf '%s\n' "$observed_id"
 }
 
 operator_test_idp_cleanup() {
-  [ -z "${OPERATOR_TEST_IDP_NAME:-}" ] || docker rm --force "$OPERATOR_TEST_IDP_NAME" >/dev/null 2>&1 || true
-  [ -z "${OPERATOR_TEST_IDP_DIR:-}" ] || rm -rf -- "$OPERATOR_TEST_IDP_DIR"
+  local gate_status=$?
+  local cleanup_status=0
+  local observed_status inventory runtime_id runtime_name
+  local candidate_id="${OPERATOR_TEST_IDP_CONTAINER_ID:-}" named_id="" owner_id="" inspect_id
+  local runtime="${OPERATOR_TEST_IDP_RUNTIME:-${BASEHARBOR_TEST_RUNTIME:-docker}}"
+  set +e
+
+  if [ -n "${OPERATOR_TEST_IDP_NAME:-}" ]; then
+    if ! command -v "$runtime" >/dev/null 2>&1; then
+      echo "IDP cleanup failed: selected runtime $runtime is unavailable; expected container absence is unverified." >&2
+      cleanup_status=1
+    else
+      if [ -z "$candidate_id" ] && [ -n "${OPERATOR_TEST_IDP_CIDFILE:-}" ] && [ -e "$OPERATOR_TEST_IDP_CIDFILE" ]; then
+        if ! candidate_id="$(cat -- "$OPERATOR_TEST_IDP_CIDFILE" 2>/dev/null)" || ! [[ "$candidate_id" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "IDP cleanup failed: cidfile is unreadable or does not contain a full container ID." >&2
+          cleanup_status=1
+        fi
+      fi
+
+      if [ "$cleanup_status" -eq 0 ]; then
+        inventory="$("$runtime" container ls -a --no-trunc --format '{{.ID}}|{{.Names}}' 2>&1)"
+        observed_status=$?
+      else
+        observed_status=1
+      fi
+      if [ "$observed_status" -ne 0 ]; then
+        echo "IDP cleanup failed: container listing failed; fixture ownership/absence is unverified." >&2
+        cleanup_status=1
+      else
+        while IFS='|' read -r runtime_id runtime_name; do
+          [ -n "$runtime_id" ] || continue
+          if [ -n "$candidate_id" ] && [ "$runtime_id" = "$candidate_id" ]; then
+            owner_id="$runtime_id"
+          fi
+          if [ "$runtime_name" = "$OPERATOR_TEST_IDP_NAME" ]; then
+            named_id="$runtime_id"
+          fi
+        done <<< "$inventory"
+
+        if [ -n "$candidate_id" ] && [ -n "$named_id" ] && [ "$named_id" != "$candidate_id" ]; then
+          echo "IDP cleanup failed: expected name is occupied by a different container; leaving it untouched." >&2
+          cleanup_status=1
+        elif [ -n "$owner_id" ]; then
+          inspect_id="$(operator_test_idp_owned_container_id "$owner_id" 2>/dev/null)"
+          observed_status=$?
+          if [ "$observed_status" -ne 0 ] || [ "$inspect_id" != "$candidate_id" ]; then
+            echo "IDP cleanup failed: full ID or fixture ownership label did not verify; leaving the container untouched." >&2
+            cleanup_status=1
+          fi
+        elif [ -z "$candidate_id" ] && [ -n "$named_id" ]; then
+          inspect_id="$(operator_test_idp_owned_container_id "$OPERATOR_TEST_IDP_NAME" 2>/dev/null)"
+          observed_status=$?
+          if [ "$observed_status" -ne 0 ]; then
+            echo "IDP cleanup failed: same-name container has no matching fixture ownership label; leaving it untouched." >&2
+            cleanup_status=1
+          else
+            candidate_id="$inspect_id"
+            owner_id="$inspect_id"
+          fi
+        fi
+
+        if [ -n "$owner_id" ] && [ "$cleanup_status" -eq 0 ]; then
+          if ! "$runtime" container rm --force "$owner_id" >/dev/null 2>&1; then
+            echo "IDP cleanup failed: could not remove the verified fixture container by full ID." >&2
+            cleanup_status=1
+          fi
+          inventory="$("$runtime" container ls -a --no-trunc --format '{{.ID}}|{{.Names}}' 2>&1)"
+          observed_status=$?
+          if [ "$observed_status" -ne 0 ]; then
+            echo "IDP cleanup failed: post-removal container listing failed; absence is unverified." >&2
+            cleanup_status=1
+          else
+            while IFS='|' read -r runtime_id runtime_name; do
+              if [ "$runtime_id" = "$owner_id" ]; then
+                echo "IDP cleanup failed: verified fixture container remains after removal." >&2
+                cleanup_status=1
+              fi
+            done <<< "$inventory"
+          fi
+        elif [ -n "$candidate_id" ] && [ -z "$owner_id" ] && [ -z "$named_id" ] && [ "$cleanup_status" -eq 0 ]; then
+          : # The cidfile ID and exact fixture name are both absent.
+        elif [ -z "$candidate_id" ] && [ -z "$named_id" ] && [ "$cleanup_status" -eq 0 ]; then
+          : # Setup failed before creating a container; no owned resource exists.
+        elif [ "$cleanup_status" -eq 0 ]; then
+          echo "IDP cleanup failed: fixture container state could not be proven." >&2
+          cleanup_status=1
+        fi
+      fi
+    fi
+  fi
+
+  if [ -n "${OPERATOR_TEST_IDP_DIR:-}" ]; then
+    rm -rf -- "$OPERATOR_TEST_IDP_DIR"
+    if [ -e "$OPERATOR_TEST_IDP_DIR" ] || [ -L "$OPERATOR_TEST_IDP_DIR" ]; then
+      echo "IDP cleanup failed: private temporary test state remains." >&2
+      cleanup_status=1
+    fi
+  fi
+
+  unset OPERATOR_TEST_IDP_DIR OPERATOR_TEST_IDP_NAME OPERATOR_TEST_IDP_RUNTIME
+  unset OPERATOR_TEST_IDP_FIXTURE_ID OPERATOR_TEST_IDP_CIDFILE OPERATOR_TEST_IDP_CONTAINER_ID
+  unset BASEHARBOR_OPERATOR_OIDC_ISSUER BASEHARBOR_OPERATOR_OIDC_CLIENT_ID
+  unset BASEHARBOR_OPERATOR_OIDC_CA_FILE BASEHARBOR_OPERATOR_OIDC_CALLBACK_PORT
+  unset BASEHARBOR_NO_BROWSER BASEHARBOR_OPERATOR_TEST_CERT_FILE BASEHARBOR_OPERATOR_TEST_KEY_FILE
+
+  if [ "$cleanup_status" -ne 0 ] && [ "$gate_status" -ne 0 ]; then
+    echo "IDP cleanup failed; preserving original acceptance failure (exit $gate_status)." >&2
+  fi
+  if [ "$gate_status" -ne 0 ]; then
+    return "$gate_status"
+  fi
+  return "$cleanup_status"
 }
