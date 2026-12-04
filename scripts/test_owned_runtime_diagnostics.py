@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -404,14 +406,78 @@ os.execv(sys.executable,[sys.executable,*args])
                 self.assertEqual('failure', receipt['outcome'])
                 self.state.pop(error)
 
-    def cleanup(self, initial_status, signal=None):
+    def cleanup(self, initial_status, signal=None, *, last_gate_activity='',
+                last_executed_gate='', last_executed_gate_status='',
+                gate_failure_seen=0):
         self.save()
         source = (ROOT / 'scripts/acceptance.sh').read_text()
         function_and_traps = source.split('cleanup() {\n', 1)[1].split('\ndeclare -A selected=', 1)[0]
         action = 'kill -' + signal + ' $$' if signal else 'exit ' + str(initial_status)
-        script = 'cleanup() {\n' + function_and_traps + '\n' + action
+        tracked = '\n'.join((
+            'last_gate_activity=' + shlex.quote(last_gate_activity),
+            'last_executed_gate=' + shlex.quote(last_executed_gate),
+            'last_executed_gate_status=' + shlex.quote(last_executed_gate_status),
+            'gate_failure_seen=' + str(gate_failure_seen),
+        ))
+        script = tracked + '\ncleanup() {\n' + function_and_traps + '\n' + action
         return subprocess.run(['bash', '-c', script], cwd=ROOT, env=self.env,
                               capture_output=True, text=True, timeout=15)
+
+    def test_successful_terminal_full_destroy_skips_only_redundant_registered_destroy(self):
+        self.handoff_foreign()
+        receipt_path = self.artifacts / 'recovery-qualified.json'
+        receipt_path.write_text(json.dumps({
+            'result': 'success', 'cleanup': 'pending',
+            'operator_recovery': {'preserved': True},
+        }))
+        result = self.cleanup(
+            0, last_gate_activity='full-destroy', last_executed_gate='full-destroy',
+            last_executed_gate_status='PASS')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('skip duplicate registered destroy after verified full-destroy', result.stderr)
+        calls = self.recorded()
+        self.assertTrue(any(row['program'] == 'baha' and row['args'][:1] == ['destroy']
+                            and '--json' in row['args'] for row in calls))
+        self.assertFalse(any(row['program'] == 'baha' and '--yes' in row['args']
+                             for row in calls))
+        self.assertEqual([['--foreign-check'], ['--foreign-remove']],
+                         [row['args'] for row in calls if row['program'] == 'foreign-helper'])
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual('success', receipt['result'])
+        self.assertEqual('success', receipt['cleanup'])
+        self.assertEqual({'preserved': True}, receipt['operator_recovery'])
+
+    def test_full_destroy_shortcut_requires_success_latest_gate_and_missing_state(self):
+        controls = [
+            ('nonzero parent', 19, 'full-destroy', 'full-destroy', 'PASS', 0, '', 19),
+            ('later gate', 0, 'reconciliation', 'reconciliation', 'PASS', 0, '', 0),
+            ('failed gate', 0, 'full-destroy', 'full-destroy', 'FAIL', 1, '', 0),
+            ('config remains', 0, 'full-destroy', 'full-destroy', 'PASS', 0, 'config', 0),
+            ('data remains', 0, 'full-destroy', 'full-destroy', 'PASS', 0, 'data', 0),
+            ('owner preparation failed', 0, 'full-destroy', 'full-destroy', 'PASS', 0, 'preview-error', 1),
+        ]
+        for label, initial, activity, executed, gate_status, gate_failure, state, expected in controls:
+            with self.subTest(control=label):
+                self.calls.unlink(missing_ok=True)
+                self.state.pop('preview_error', None)
+                for root in (self.fixture / 'config/baseharbor',
+                             self.fixture / 'data/baseharbor'):
+                    shutil.rmtree(root, ignore_errors=True)
+                if state == 'config':
+                    (self.fixture / 'config/baseharbor').mkdir(parents=True)
+                elif state == 'data':
+                    (self.fixture / 'data/baseharbor').mkdir(parents=True)
+                elif state == 'preview-error':
+                    self.state['preview_error'] = True
+                result = self.cleanup(
+                    initial, last_gate_activity=activity,
+                    last_executed_gate=executed,
+                    last_executed_gate_status=gate_status,
+                    gate_failure_seen=gate_failure)
+                self.assertEqual(expected, result.returncode, result.stderr)
+                self.assertNotIn('skip duplicate registered destroy', result.stderr)
+                self.assertTrue(any(row['program'] == 'baha' and '--yes' in row['args']
+                                    for row in self.recorded()))
 
     def test_real_cleanup_trap_preserves_original_error_and_foreign_pause(self):
         result = self.cleanup(19)
