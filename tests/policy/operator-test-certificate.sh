@@ -19,7 +19,7 @@ operator_test_idp_setup() {
     echo "CI test-certificate login requires $operator_runtime, OpenSSL, and curl." >&2
     return 2
   }
-  local suffix port callback_port name image dir password token base realm_url execution auth_url login_pid user_id
+  local suffix port callback_port name image dir password token base realm_url execution user_id
   local fixture_id cidfile container_id inspected_id
   suffix="${BASHPID:-$$}"
   port=$((24000 + (suffix % 12000)))
@@ -111,9 +111,30 @@ operator_test_idp_setup() {
   export BASEHARBOR_NO_BROWSER=1
   export BASEHARBOR_OPERATOR_TEST_CERT_FILE="$dir/operator.pem"
   export BASEHARBOR_OPERATOR_TEST_KEY_FILE="$dir/operator.key"
+  OPERATOR_TEST_IDP_USER_ID="$user_id"
+  export OPERATOR_TEST_IDP_USER_ID
   python3 "$DEMO_ROOT/tests/policy/seed-operator-auth.py" \
     "$BASEHARBOR_DEMO_FIXTURE" "$BASEHARBOR_TARGET" "$operator_environment" "$BASEHARBOR_OPERATOR_OIDC_ISSUER" \
-    "$BASEHARBOR_OPERATOR_OIDC_CLIENT_ID" "$BASEHARBOR_OPERATOR_OIDC_CALLBACK_PORT"
+    "$BASEHARBOR_OPERATOR_OIDC_CLIENT_ID" "$callback_port"
+  operator_test_idp_login "$operator_environment"
+}
+
+# Re-authenticate the synthetic operator against the existing exact Target,
+# XDG owner, and PKCE issuer after a fixture step can change session state.
+operator_test_idp_login() {
+  local operator_environment="${1:-dev}"
+  case "$operator_environment" in
+    dev|test) ;;
+    *) echo "Unsupported operator test environment: $operator_environment" >&2; return 2 ;;
+  esac
+  local dir="${OPERATOR_TEST_IDP_DIR:-}" callback_port="${BASEHARBOR_OPERATOR_OIDC_CALLBACK_PORT:-}"
+  local user_id="${OPERATOR_TEST_IDP_USER_ID:-}" auth_url login_pid
+  if [ -z "$dir" ] || [ -z "$user_id" ] || [ -z "${BASEHARBOR_OPERATOR_OIDC_ISSUER:-}" ] \
+    || [ -z "${BASEHARBOR_OPERATOR_OIDC_CLIENT_ID:-}" ] || [ -z "$callback_port" ] \
+    || [ -z "${BASEHARBOR_OPERATOR_TEST_CERT_FILE:-}" ] || [ -z "${BASEHARBOR_OPERATOR_TEST_KEY_FILE:-}" ]; then
+    echo "CI test-certificate login context is incomplete." >&2
+    return 2
+  fi
   "$BAHA" login -e "$operator_environment" --no-browser >"$dir/login.log" 2>&1 &
   login_pid=$!
   auth_url=""
@@ -131,6 +152,7 @@ operator_test_idp_setup() {
   curl --silent --show-error --fail --location --max-redirs 5 --cacert "$dir/ca.pem" --cert "$BASEHARBOR_OPERATOR_TEST_CERT_FILE" --key "$BASEHARBOR_OPERATOR_TEST_KEY_FILE" "$auth_url" >/dev/null
   wait "$login_pid" || { cat "$dir/login.log" >&2; return 1; }
   grep -Fxq "Authenticated operator: $user_id" "$dir/login.log" \
+    && grep -Fxq "Issuer: $BASEHARBOR_OPERATOR_OIDC_ISSUER" "$dir/login.log" \
     && grep -Fxq "Target: $BASEHARBOR_TARGET" "$dir/login.log" \
     && grep -Fxq "Environment: $operator_environment" "$dir/login.log" \
     || { echo "baha authenticated with an unexpected subject, Target, or environment." >&2; cat "$dir/login.log" >&2; return 1; }
@@ -251,6 +273,7 @@ operator_test_idp_cleanup() {
 
   unset OPERATOR_TEST_IDP_DIR OPERATOR_TEST_IDP_NAME OPERATOR_TEST_IDP_RUNTIME
   unset OPERATOR_TEST_IDP_FIXTURE_ID OPERATOR_TEST_IDP_CIDFILE OPERATOR_TEST_IDP_CONTAINER_ID
+  unset OPERATOR_TEST_IDP_USER_ID
   unset BASEHARBOR_OPERATOR_OIDC_ISSUER BASEHARBOR_OPERATOR_OIDC_CLIENT_ID
   unset BASEHARBOR_OPERATOR_OIDC_CA_FILE BASEHARBOR_OPERATOR_OIDC_CALLBACK_PORT
   unset BASEHARBOR_NO_BROWSER BASEHARBOR_OPERATOR_TEST_CERT_FILE BASEHARBOR_OPERATOR_TEST_KEY_FILE

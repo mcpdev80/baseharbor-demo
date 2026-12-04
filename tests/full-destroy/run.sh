@@ -17,23 +17,41 @@ grep -q 'demo' "$ARTIFACT_DIR/full-destroy-before.txt"
 
 fixture_recovery="$XDG_DATA_HOME/baseharbor-recovery/$BASEHARBOR_TARGET/openbao-recovery.json"
 fixture_had_recovery=false
+fixture_recovery_sha=""
 if [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then
   fixture_had_recovery=true
+  if [ -f "$fixture_recovery" ] && [ ! -L "$fixture_recovery" ]; then
+    fixture_recovery_sha="$(sha256sum -- "$fixture_recovery" | awk '{print $1}')"
+  fi
 fi
 
 run_consented "$BAHA" destroy --all --yes | tee "$ARTIFACT_DIR/full-destroy.txt"
 
 jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recovery" \
+  --arg recovery_contract "${BASEHARBOR_SOURCE_REF:+preserve}" \
   --argjson fixture_had_recovery "$fixture_had_recovery" '
   . as $receipt |
+  ($receipt.results | map(select(.resource == "external recovery file"))) as $recovery_rows |
   .destroyed == true and .all == true and .preview == false and
   any(.results[]; .status == "REMOVED") and
-  ($fixture_had_recovery == false or any(.results[]; .status == "DELETE")) and
+  (if $fixture_had_recovery == false then
+     ($recovery_rows | length) == 0
+   elif $recovery_contract == "preserve" then
+     ($recovery_rows | length) == 1 and
+     $recovery_rows[0].status == "PRESERVED" and
+     ([$receipt.provider_change_plan.recovery_files_selected_for_deletion[]? |
+       select(.resource == "external recovery file" and .target == $target)] | length) == 0 and
+     ([$receipt.results[] | select(.resource == "recovery-file" and .detail == $fixture_recovery)] | length) == 0
+   else
+     ($recovery_rows | length) == 1 and $recovery_rows[0].status == "DELETE" and
+     any(.results[]; .status == "DELETE")
+   end) and
   all(.results[];
     . as $row |
     .status == "REMOVED" or
     (.status == "PRESERVED" and .resource == "external recovery file" and
-      (.detail | contains("operator-held recovery material is retained after installation destroy"))) or
+      .target == $target and
+      .detail == ($fixture_recovery + "; operator-held recovery material is retained after installation destroy")) or
     (.status == "DELETE" and .resource == "external recovery file" and .target == $target and
       .detail == ($fixture_recovery + "; removed after the acknowledged installation destroy") and
       any($receipt.provider_change_plan.recovery_files_selected_for_deletion[]?; . == $row) and
@@ -42,8 +60,19 @@ jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recover
   )
 ' "$ARTIFACT_DIR/full-destroy.txt" >/dev/null
 
-if [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then
-  echo "Acknowledged fixture recovery file remains after full destroy: $fixture_recovery" >&2
+if [ "$fixture_had_recovery" = true ]; then
+  if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
+    if [ ! -f "$fixture_recovery" ] || [ -L "$fixture_recovery" ] || [ -z "$fixture_recovery_sha" ] \
+      || [ "$(sha256sum -- "$fixture_recovery" | awk '{print $1}')" != "$fixture_recovery_sha" ]; then
+      echo "Core candidate destroy changed or removed operator-held recovery material: $fixture_recovery" >&2
+      exit 1
+    fi
+  elif [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then
+    echo "Pinned Core destroy left its explicitly selected fixture recovery file: $fixture_recovery" >&2
+    exit 1
+  fi
+elif [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then
+  echo "Full destroy created an unexpected recovery file: $fixture_recovery" >&2
   exit 1
 fi
 
