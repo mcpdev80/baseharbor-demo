@@ -210,15 +210,30 @@ try:
         for command in ('plan', 'status'):
             result = run([os.environ['BAHA'], 'app', command, '--json'])
             retain('application-' + command + '.json', result.stdout + result.stderr)
+        if gate == 'reconciliation':
+            transcript = Path(os.environ['ARTIFACT_DIR']) / 'reconcile-insync.txt'
+            if transcript.exists():
+                if transcript.is_symlink() or not transcript.is_file() or transcript.stat().st_size > 1048576:
+                    raise ValueError('reconciliation apply transcript is unsafe or exceeds limit')
+                retain('reconcile-insync.txt', transcript.read_bytes())
     phase = 'owned-container-state'
     for identity in sorted(selected):
+        name, project, service = selected[identity]
+        capture_openbao_image_user = (
+            engine == 'podman' and mode == 'diagnostics' and service == 'openbao-member-1'
+        )
+        inspect_format = '{{json .State}}'
+        if capture_openbao_image_user:
+            # Keep the existing single inspect call and serialize only the four
+            # allowlisted values needed to diagnose Podman's exec user lookup.
+            inspect_format = '[{{json .State}},{{json .Image}},{{json .ImageDigest}},{{json .Config.User}}]'
         # Podman race condition: Quadlet daemon may auto-collect containers
         # before we inspect them. Retry with backoff to tolerate the
         # difference between "owned but already removed" vs "truly missing".
         inspect_result = None
         inspect_ok = False
         for attempt in range(1, 4):
-            inspect_result = run([engine, 'inspect', '--format', '{{json .State}}', identity], native=True)
+            inspect_result = run([engine, 'inspect', '--format', inspect_format, identity], native=True)
             if inspect_result.returncode == 0:
                 inspect_ok = True
                 break
@@ -237,7 +252,25 @@ try:
             errors.append('owned container state unavailable after retries: ' + identity)
             continue
         try:
-            state = json.loads(inspect_result.stdout)
+            if capture_openbao_image_user:
+                values = json.loads(inspect_result.stdout)
+                if not isinstance(values, list) or len(values) != 4:
+                    raise ValueError('unexpected OpenBao inspect fields')
+                state, image_id, image_digest, configured_user = values
+                if not isinstance(image_id, str) or not re.fullmatch(r'(?:sha256:)?[0-9a-f]{64}', image_id):
+                    raise ValueError('invalid OpenBao image ID')
+                if image_digest is not None and (
+                    not isinstance(image_digest, str) or
+                    (image_digest and not re.fullmatch(r'sha256:[0-9a-f]{64}', image_digest))
+                ):
+                    raise ValueError('invalid OpenBao image digest')
+                if configured_user is not None and (
+                    not isinstance(configured_user, str) or
+                    not re.fullmatch(r'[A-Za-z0-9_.:-]{0,128}', configured_user)
+                ):
+                    raise ValueError('invalid OpenBao configured user')
+            else:
+                state = json.loads(inspect_result.stdout)
             if not isinstance(state, dict) or type(state.get('Paused')) is not bool:
                 raise ValueError('untyped pause state')
         except (ValueError, TypeError):
@@ -249,7 +282,20 @@ try:
                 if resumed.returncode:
                     errors.append('owned paused container could not resume: ' + identity)
         else:
-            retain(identity + '.state.json', inspect_result.stdout)
+            state_bytes = inspect_result.stdout
+            if capture_openbao_image_user:
+                state_bytes = (json.dumps(state, separators=(',', ':')) + '\n').encode()
+            retain(identity + '.state.json', state_bytes)
+            if capture_openbao_image_user:
+                (output / (identity + '.openbao-image-user.json')).write_text(json.dumps({
+                    'container_id': identity,
+                    'project': project,
+                    'name': name,
+                    'service': service,
+                    'image_id': image_id,
+                    'image_digest': image_digest or None,
+                    'configured_user': configured_user or None,
+                }, indent=2) + '\n')
             logs = run([engine, 'logs', '--tail', '300', identity], native=True)
             retain(identity + '.log', logs.stdout + logs.stderr)
             if logs.returncode:

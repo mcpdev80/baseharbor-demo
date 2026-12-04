@@ -1,5 +1,6 @@
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -70,15 +71,19 @@ class ConsentTests(unittest.TestCase):
         self.assertIn('same-name container has no matching fixture ownership label; leaving it untouched', test_idp)
         self.assertIn('local operator_environment="${1:-dev}"', test_idp)
         self.assertIn('tests/policy/seed-operator-auth.py', test_idp)
+        setup_body, login_body = test_idp.split('operator_test_idp_login() {', 1)
+        self.assertEqual(test_idp.count('tests/policy/seed-operator-auth.py'), 1)
         self.assertLess(
-            test_idp.index('tests/policy/seed-operator-auth.py'),
-            test_idp.index('"$BAHA" login -e "$operator_environment" --no-browser'),
+            setup_body.index('tests/policy/seed-operator-auth.py'),
+            setup_body.index('operator_test_idp_login "$operator_environment"'),
         )
+        self.assertNotIn('seed-operator-auth.py', login_body)
         self.assertIn('"$BAHA" login -e "$operator_environment" --no-browser', test_idp)
         self.assertNotIn('"$BAHA" login -e test --no-browser', test_idp)
         self.assertIn('grep -Fxq "Target: $BASEHARBOR_TARGET"', test_idp)
         self.assertIn('grep -Fxq "Environment: $operator_environment"', test_idp)
         self.assertIn('grep -Fxq "Authenticated operator: $user_id"', test_idp)
+        self.assertIn('grep -Fxq "Issuer: $BASEHARBOR_OPERATOR_OIDC_ISSUER"', test_idp)
         self.assertIn('BASEHARBOR_OPERATOR_OIDC_ISSUER="$realm_url"', test_idp)
         self.assertIn("BASEHARBOR_OPERATOR_OIDC_CLIENT_ID=baha-ci-test", test_idp)
         self.assertIn('"$BAHA" login -e "$operator_environment" --no-browser', test_idp)
@@ -209,7 +214,7 @@ class ConsentTests(unittest.TestCase):
         self.assertNotIn("identity.oidc", recovery["capabilities"])
         self.assertNotIn("identity-management-ui", recovery["capabilities"])
 
-    def test_connectivity_companion_up_uses_exact_fixture_consent_wrapper(self):
+    def test_connectivity_reauthenticates_after_companion_adoption(self):
         runner = (Path(__file__).parent / "connectivity" / "run.sh").read_text()
         self.assertIn('operator_test_idp_setup dev', runner)
         self.assertIn('operator_test_idp_cleanup', runner)
@@ -218,12 +223,60 @@ class ConsentTests(unittest.TestCase):
             runner,
         )
         self.assertNotIn('run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" "$BAHA" up --yes', runner)
+        self.assertIn('(cd "$DEMO_ROOT" && operator_test_idp_login dev)', runner)
+        self.assertLess(runner.index('pass "Companion Adoption"'), runner.index('operator_test_idp_login dev'))
+        self.assertLess(runner.index('operator_test_idp_login dev'), runner.index('"$BAHA" connect demo/demo-app'))
+        auth_fixture = (Path(__file__).parent / "policy" / "operator-test-certificate.sh").read_text()
+        self.assertIn('operator_test_idp_login() {', auth_fixture)
+        self.assertIn('"$BAHA" login -e "$operator_environment" --no-browser', auth_fixture)
+        self.assertIn('grep -Fxq "Target: $BASEHARBOR_TARGET"', auth_fixture)
+        self.assertIn('grep -Fxq "Environment: $operator_environment"', auth_fixture)
+        self.assertIn('grep -Fxq "Issuer: $BASEHARBOR_OPERATOR_OIDC_ISSUER"', auth_fixture)
+
+    def test_operator_idp_relogin_without_descriptor_fails_closed(self):
+        helper = Path(__file__).parent / "policy" / "operator-test-certificate.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            login_dir = root / "idp"
+            login_dir.mkdir()
+            login_log = root / "baha-args.txt"
+            fake_baha = root / "baha"
+            fake_baha.write_text(
+                "#!/usr/bin/env bash\n"
+                'printf "%s\\n" "$*" >> "$LOGIN_ARGS_LOG"\n'
+                'echo "operator auth descriptor missing" >&2\n'
+                "exit 23\n"
+            )
+            fake_baha.chmod(0o755)
+            env = os.environ.copy()
+            env.update({
+                "BAHA": str(fake_baha),
+                "LOGIN_ARGS_LOG": str(login_log),
+                "DEMO_ROOT": str(Path(__file__).parent.parent),
+                "OPERATOR_TEST_IDP_DIR": str(login_dir),
+                "OPERATOR_TEST_IDP_USER_ID": "ci-test-subject",
+                "BASEHARBOR_OPERATOR_OIDC_ISSUER": "https://localhost:24443/realms/demo-operator-test",
+                "BASEHARBOR_OPERATOR_OIDC_CLIENT_ID": "baha-ci-test",
+                "BASEHARBOR_OPERATOR_OIDC_CALLBACK_PORT": "36001",
+                "BASEHARBOR_TEST_TARGET": "demo-docker",
+                "BASEHARBOR_TARGET": "demo-docker",
+                "BASEHARBOR_OPERATOR_TEST_CERT_FILE": str(root / "operator.pem"),
+                "BASEHARBOR_OPERATOR_TEST_KEY_FILE": str(root / "operator.key"),
+            })
+            result = subprocess.run(
+                ["bash", "-c", f'source "{helper}"; operator_test_idp_login dev'],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(login_log.read_text().splitlines(), ["login -e dev --no-browser"])
+            self.assertIn("operator auth descriptor missing", result.stderr)
 
     def test_reconciliation_apply_steps_use_fixture_consent_wrapper(self):
         runner = (Path(__file__).parent / "reconciliation" / "run.sh").read_text()
         self.assertIn('operator_test_idp_setup dev', runner)
         self.assertIn('operator_test_idp_cleanup', runner)
-        self.assertIn('run_consented "$BAHA" app apply demo > "$ARTIFACT_DIR/reconcile-insync.txt"', runner)
+        self.assertIn('reconcile_transcript="$ARTIFACT_DIR/reconcile-insync.txt"', runner)
+        self.assertIn('run_consented "$BAHA" app apply demo >"$reconcile_transcript" 2>&1', runner)
         self.assertIn('run_consented "$BAHA" app apply demo >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1', runner)
         self.assertNotIn('  "$BAHA" app apply demo >', runner)
 
@@ -320,7 +373,56 @@ class ConsentTests(unittest.TestCase):
             recovery.symlink_to(root / "missing")
             result = validate(receipt)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("fixture recovery file remains", result.stderr)
+            self.assertIn("Pinned Core destroy left its explicitly selected fixture recovery file", result.stderr)
+
+    def test_full_destroy_core_candidate_requires_exact_preserved_receipt(self):
+        runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
+        self.assertIn('--arg recovery_contract "${BASEHARBOR_SOURCE_REF:+preserve}"', runner)
+        self.assertIn('Core candidate destroy changed or removed operator-held recovery material', runner)
+        self.assertIn('Pinned Core destroy left its explicitly selected fixture recovery file', runner)
+        receipt_check = "jq -e --arg target" + runner.split("\njq -e --arg target", 1)[1].split(
+            "\n# Check the exact Target registry", 1
+        )[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = "atomic-docker-full-destroy"
+            recovery = root / "baseharbor-recovery" / target / "openbao-recovery.json"
+            recovery.parent.mkdir(parents=True)
+            recovery.write_bytes(b"operator-held recovery fixture\n")
+            recovery_sha = hashlib.sha256(recovery.read_bytes()).hexdigest()
+            preserved = {
+                "status": "PRESERVED", "resource": "external recovery file", "target": target,
+                "detail": f"{recovery}; operator-held recovery material is retained after installation destroy",
+            }
+            receipt = {
+                "destroyed": True, "all": True, "preview": False,
+                "results": [preserved, {"status": "REMOVED", "resource": "deployment"}],
+                "provider_change_plan": {"recovery_files_selected_for_deletion": []},
+            }
+            (root / "full-destroy.txt").write_text(json.dumps(receipt))
+            env = dict(
+                os.environ, XDG_DATA_HOME=temporary, BASEHARBOR_TARGET=target,
+                ARTIFACT_DIR=temporary, fixture_recovery=str(recovery), fixture_had_recovery="true",
+                fixture_recovery_sha=recovery_sha, BASEHARBOR_SOURCE_REF="e2d6abec",
+            )
+            valid = subprocess.run(["bash", "-ec", receipt_check], env=env, capture_output=True, text=True)
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            recovery.write_bytes(b"operator-held recovery was modified\n")
+            changed_file = subprocess.run(
+                ["bash", "-ec", receipt_check], env=env, capture_output=True, text=True
+            )
+            self.assertNotEqual(changed_file.returncode, 0)
+            recovery.write_bytes(b"operator-held recovery fixture\n")
+            invalid_receipts = {
+                "selected for deletion": dict(receipt, provider_change_plan={"recovery_files_selected_for_deletion": [preserved]}),
+                "wrong preserved detail": dict(receipt, results=[dict(preserved, detail="operator-held recovery material is retained"), receipt["results"][1]]),
+                "missing recovery row": dict(receipt, results=[receipt["results"][1]]),
+            }
+            for label, candidate in invalid_receipts.items():
+                (root / "full-destroy.txt").write_text(json.dumps(candidate))
+                with self.subTest(label):
+                    result = subprocess.run(["bash", "-ec", receipt_check], env=env, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
 
     def test_operator_idp_cleanup_removes_verified_full_id_and_private_state(self):
         helper = Path(__file__).parent / "policy" / "operator-test-certificate.sh"

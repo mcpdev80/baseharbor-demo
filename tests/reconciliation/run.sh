@@ -11,7 +11,22 @@ fi
 
 (
   cd "$DEMO_ROOT"
-  run_consented "$BAHA" app apply demo > "$ARTIFACT_DIR/reconcile-insync.txt"
+  reconcile_transcript="$ARTIFACT_DIR/reconcile-insync.txt"
+  # Apply output can contain operator supplied values. Keep the fixture-owned
+  # source transcript private, and emit only the existing redacted projection.
+  umask 077
+  : > "$reconcile_transcript"
+  chmod 600 "$reconcile_transcript"
+  if run_consented "$BAHA" app apply demo >"$reconcile_transcript" 2>&1; then
+    :
+  else
+    apply_rc=$?
+    echo "reconcile apply failed (rc=$apply_rc)" >&2
+    if ! python3 "$DEMO_ROOT/scripts/redact-runtime-diagnostics.py" <"$reconcile_transcript" >&2; then
+      echo "reconciliation transcript redaction failed; private transcript retained" >&2
+    fi
+    exit "$apply_rc"
+  fi
 )
 pass "Reconciliation IN_SYNC -> NOOP" "repeated apply converged"
 

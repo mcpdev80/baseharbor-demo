@@ -63,6 +63,10 @@ companion_app_name="$(awk '/^[[:space:]]*name:[[:space:]]*/ {sub(/^[[:space:]]*n
 printf '%s\n' "$companion_app_name" > "$ARTIFACT_DIR/companion-app-name.txt"
 pass "Companion Adoption" "second ordinary Compose app adopted through baha up"
 
+if [ -n "${CI:-}" ]; then
+  (cd "$DEMO_ROOT" && operator_test_idp_login dev)
+fi
+
 (
   cd "$companion"
   "$BAHA" app inspect . -o json > "$ARTIFACT_DIR/companion-inspect-after-up.json"
