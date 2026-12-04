@@ -196,6 +196,7 @@ errors = []
 accounted = []
 selected = None
 resources = None
+podman_openbao_member_image_users = []
 phase = 'owner-preview'
 try:
     resources = owned_resources()
@@ -273,6 +274,12 @@ try:
                 state = json.loads(inspect_result.stdout)
             if not isinstance(state, dict) or type(state.get('Paused')) is not bool:
                 raise ValueError('untyped pause state')
+            if capture_openbao_image_user:
+                podman_openbao_member_image_users.append({
+                    'image_id': image_id,
+                    'image_digest': image_digest or None,
+                    'configured_user': configured_user or None,
+                })
         except (ValueError, TypeError):
             errors.append('invalid owned container state: ' + identity)
             continue
@@ -286,16 +293,6 @@ try:
             if capture_openbao_image_user:
                 state_bytes = (json.dumps(state, separators=(',', ':')) + '\n').encode()
             retain(identity + '.state.json', state_bytes)
-            if capture_openbao_image_user:
-                (output / (identity + '.openbao-image-user.json')).write_text(json.dumps({
-                    'container_id': identity,
-                    'project': project,
-                    'name': name,
-                    'service': service,
-                    'image_id': image_id,
-                    'image_digest': image_digest or None,
-                    'configured_user': configured_user or None,
-                }, indent=2) + '\n')
             logs = run([engine, 'logs', '--tail', '300', identity], native=True)
             retain(identity + '.log', logs.stdout + logs.stderr)
             if logs.returncode:
@@ -338,9 +335,12 @@ if selected is not None and accounted is not None and resources is not None:
 (output / 'auto-collected.json').write_text(json.dumps({
     'target': target, 'runtime': engine, 'mode': mode,
     'accounted': accounted, 'errors': errors}, indent=2) + '\n')
-(output / 'scope-result.json').write_text(json.dumps({
+scope_result = {
     'target': target, 'runtime': engine, 'mode': mode,
-    'outcome': 'failure' if errors else 'success', 'accounted': accounted, 'errors': errors}, indent=2) + '\n')
+    'outcome': 'failure' if errors else 'success', 'accounted': accounted, 'errors': errors}
+if podman_openbao_member_image_users:
+    scope_result['podman_openbao_member_image_users'] = podman_openbao_member_image_users
+(output / 'scope-result.json').write_text(json.dumps(scope_result, indent=2) + '\n')
 if errors:
     print('fixture-owned runtime diagnostics/cleanup preparation incomplete; inspect scope-result.json', file=sys.stderr)
     raise SystemExit(1)

@@ -39,10 +39,14 @@ jobs:
           git diff --name-only --no-renames -z "$base" "$DEMO_HEAD_SHA" > "$changed"
           declare -A selected=()
           guided=false
+          owned_runtime_tests=false
           unresolved=()
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/pr-config-matrix.yml|baseharbor-core.ref|compose.yaml|scripts/acceptance.sh|scripts/failure-runtime-diagnostics.sh|scripts/install-baseharbor.sh|tests/lib.sh|tests/config-matrix/*) selected[config-matrix]=1 ;;
+              .github/workflows/pr-config-matrix.yml|baseharbor-core.ref|compose.yaml|scripts/install-baseharbor.sh|tests/lib.sh|tests/config-matrix/*) selected[config-matrix]=1 ;;
+              scripts/acceptance.sh) selected[config-matrix]=1; selected[full-destroy]=1; owned_runtime_tests=true ;;
+              scripts/failure-runtime-diagnostics.sh) selected[config-matrix]=1; owned_runtime_tests=true ;;
+              scripts/test_owned_runtime_diagnostics.py) owned_runtime_tests=true ;;
               tests/connectivity/run.sh) selected[connectivity]=1 ;;
               tests/full-destroy/run.sh) selected[full-destroy]=1 ;;
               tests/policy/operator-test-certificate.sh|tests/policy/run.sh|tests/policy/README.md|tests/policy/seed-operator-auth.py) selected[policy]=1 ;;
@@ -63,8 +67,8 @@ jobs:
               gates+=("$gate")
             fi
           done
-          printf 'guided=%s\ngates=%s\n' "$guided" "${gates[*]}" >> "$GITHUB_OUTPUT"
-          if [[ "$guided" == false && ${#gates[@]} == 0 ]]; then
+          printf 'guided=%s\nowned_runtime_tests=%s\ngates=%s\n' "$guided" "$owned_runtime_tests" "${gates[*]}" >> "$GITHUB_OUTPUT"
+          if [[ "$guided" == false && "$owned_runtime_tests" == false && ${#gates[@]} == 0 ]]; then
             echo "No affected Demo check for this exact documentation-only diff."
           fi
       - name: Run existing guided consent regressions at the exact Demo PR head
@@ -81,6 +85,12 @@ jobs:
           for script in tests/guided/run.sh scripts/acceptance.sh tests/lib.sh; do
             bash -n "$script"
           done
+      - name: Run owned runtime diagnostic cleanup regressions at the exact Demo PR head
+        if: steps.scope.outputs.owned_runtime_tests == 'true'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        shell: bash
+        run: python3 -m unittest discover -s scripts -p test_owned_runtime_diagnostics.py -v
       - name: Validate pinned Core revision
         if: steps.scope.outputs.gates != ''
         id: core

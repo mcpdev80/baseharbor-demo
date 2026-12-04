@@ -74,20 +74,45 @@ cleanup() {
   set +e
   cd "$DEMO_ROOT"
   printf '[acceptance] cleanup: begin (exit=%s)\n' "$status" >&2
+  state_root="${BASEHARBOR_STATE_DIR:-${XDG_DATA_HOME:-}/baseharbor}"
+  skip_full_destroy_cleanup=0
+  if [ "$status" -eq 0 ] \
+    && [ "${last_gate_activity:-}" = "full-destroy" ] \
+    && [ "${last_executed_gate:-}" = "full-destroy" ] \
+    && [ "${last_executed_gate_status:-}" = "PASS" ] \
+    && [ "${gate_failure_seen:-0}" -eq 0 ] \
+    && [ -n "${XDG_CONFIG_HOME:-}" ] \
+    && [ -n "${XDG_DATA_HOME:-}" ] \
+    && [ -n "${BASEHARBOR_TARGET:-}" ] \
+    && [ ! -e "$state_root/targets/$BASEHARBOR_TARGET/deployments" ] \
+    && [ ! -L "$state_root/targets/$BASEHARBOR_TARGET/deployments" ] \
+    && [ ! -e "$XDG_CONFIG_HOME/baseharbor" ] \
+    && [ ! -L "$XDG_CONFIG_HOME/baseharbor" ] \
+    && [ ! -e "$XDG_DATA_HOME/baseharbor" ] \
+    && [ ! -L "$XDG_DATA_HOME/baseharbor" ]; then
+    skip_full_destroy_cleanup=1
+  fi
   # Resume only exact native resources in Core's current read-only owner
   # inventory. A foreign paused sentinel is neither an error nor permission.
   cleanup_preparation=0
-  bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup-preparation --unpause-owned || cleanup_preparation=$?
-  if [ "$status" -ne 0 ]; then
-    bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup || true
+  if [ "$skip_full_destroy_cleanup" -eq 0 ]; then
+    bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup-preparation --unpause-owned || cleanup_preparation=$?
+    if [ "$status" -ne 0 ]; then
+      bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup || true
+    fi
   fi
 
-  printf '[acceptance] cleanup: destroy registered BaseHarbor state\n' >&2
   cleanup_result=success
-  # Installation teardown includes provider handoffs and ordered native stops.
-  # Match the fixture command budget; a 90-second outer timeout truncates valid cleanup.
-  timeout --signal=TERM --kill-after=5s 900s python3 "$DEMO_ROOT/tests/fixture-consent.py" "$BAHA" destroy --all --yes >"$ARTIFACT_DIR/cleanup.json" 2>"$ARTIFACT_DIR/cleanup.stderr.txt"
-  cleanup_exit=$?
+  cleanup_exit=0
+  if [ "$skip_full_destroy_cleanup" -eq 1 ]; then
+    printf '[acceptance] cleanup: skip owner preparation and duplicate registered destroy after verified full-destroy\n' >&2
+  else
+    printf '[acceptance] cleanup: destroy registered BaseHarbor state\n' >&2
+    # Installation teardown includes provider handoffs and ordered native stops.
+    # Match the fixture command budget; a 90-second outer timeout truncates valid cleanup.
+    timeout --signal=TERM --kill-after=5s 900s python3 "$DEMO_ROOT/tests/fixture-consent.py" "$BAHA" destroy --all --yes >"$ARTIFACT_DIR/cleanup.json" 2>"$ARTIFACT_DIR/cleanup.stderr.txt"
+    cleanup_exit=$?
+  fi
   foreign_check=0
   foreign_remove=0
   # The heavy New/Edit gate hands off its own private sentinel receipt. Verify
@@ -128,6 +153,10 @@ trap 'exit 143' TERM
 declare -A selected=()
 declare -A gate_status=()
 full_suite=0
+last_gate_activity=""
+last_executed_gate=""
+last_executed_gate_status=""
+gate_failure_seen=0
 
 gate_exists() {
   jq -e --arg gate "$1" 'any(.[]; .name == $gate)' "$GATE_REGISTRY" >/dev/null
@@ -197,6 +226,9 @@ record_group() {
   local status="$2"
   local detail="$3"
   gate_status["$gate"]="$status"
+  if [ "$status" != "PASS" ]; then
+    gate_failure_seen=1
+  fi
   printf '%s\t%s\t%s\n' "$gate" "$status" "$detail" >> "$ARTIFACT_DIR/groups.tsv"
 }
 
@@ -257,6 +289,9 @@ report_and_exit() {
 mapfile -t ordered_gates < <(jq -r '.[].name' "$GATE_REGISTRY")
 for gate in "${ordered_gates[@]}"; do
   [ "${selected[$gate]:-0}" = "1" ] || continue
+  # Any later selected-gate activity revokes the cleanup shortcut, including a
+  # gate that is blocked before its test command can start.
+  last_gate_activity="$gate"
   script="$DEMO_ROOT/tests/$gate/run.sh"
   test -x "$script" || test -f "$script" || {
     echo "Demo gate script missing: $script" >&2
@@ -293,15 +328,19 @@ for gate in "${ordered_gates[@]}"; do
   fi
   export DEMO_FAILURE_RECORD="$ARTIFACT_DIR/failure-${gate}.txt"
   rm -f "$DEMO_FAILURE_RECORD"
+  last_executed_gate="$gate"
+  last_executed_gate_status=RUNNING
   set +e
   bash "$script"
   rc=$?
   set -e
 
   if [ "$rc" -eq 0 ]; then
+    last_executed_gate_status=PASS
     record_group "$gate" PASS "selected acceptance gate passed"
     continue
   fi
+  last_executed_gate_status=FAIL
 
   # A later full-destroy gate can remove the failed runtime before EXIT.
   # Preserve the original failure while its containers are still available.
