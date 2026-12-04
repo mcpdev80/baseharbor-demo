@@ -17,15 +17,29 @@ grep -q 'demo' "$ARTIFACT_DIR/full-destroy-before.txt"
 
 run_consented "$BAHA" destroy --all --yes | tee "$ARTIFACT_DIR/full-destroy.txt"
 
-jq -e '
+fixture_recovery="$XDG_DATA_HOME/baseharbor-recovery/$BASEHARBOR_TARGET/openbao-recovery.json"
+jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recovery" '
+  . as $receipt |
   .destroyed == true and .all == true and .preview == false and
   any(.results[]; .status == "REMOVED") and
   all(.results[];
+    . as $row |
     .status == "REMOVED" or
     (.status == "PRESERVED" and .resource == "external recovery file" and
-      (.detail | contains("operator-held recovery material is retained after installation destroy")))
+      (.detail | contains("operator-held recovery material is retained after installation destroy"))) or
+    (.status == "DELETE" and .resource == "external recovery file" and .target == $target and
+      .detail == ($fixture_recovery + "; removed after the acknowledged installation destroy") and
+      any($receipt.provider_change_plan.recovery_files_selected_for_deletion[]?; . == $row) and
+      any($receipt.results[]; .status == "REMOVED" and .target == $target and
+        .resource == "recovery-file" and .detail == $fixture_recovery))
   )
 ' "$ARTIFACT_DIR/full-destroy.txt" >/dev/null
+
+if jq -e 'any(.results[]; .status == "DELETE")' "$ARTIFACT_DIR/full-destroy.txt" >/dev/null &&
+  { [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; }; then
+  echo "Acknowledged fixture recovery file remains after full destroy: $fixture_recovery" >&2
+  exit 1
+fi
 
 # Check the exact Target registry and the full isolated XDG state directly. After installation
 # destroy, `app list` is an authenticated managed-environment operation; its authentication gate

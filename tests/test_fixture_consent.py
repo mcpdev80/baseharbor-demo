@@ -272,6 +272,48 @@ class ConsentTests(unittest.TestCase):
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, f"{target_slug}: {result.stderr}")
 
+    def test_full_destroy_requires_the_planned_recovery_file_to_be_removed(self):
+        runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
+        receipt_check = "fixture_recovery=" + runner.split("\nfixture_recovery=", 1)[1].split(
+            "\n# Check the exact Target registry", 1
+        )[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = "demo-test"
+            recovery = root / "baseharbor-recovery" / target / "openbao-recovery.json"
+            recovery.parent.mkdir(parents=True)
+            selected = {
+                "status": "DELETE", "resource": "external recovery file", "target": target,
+                "detail": f"{recovery}; removed after the acknowledged installation destroy",
+            }
+            removed = {"status": "REMOVED", "resource": "recovery-file", "target": target, "detail": str(recovery)}
+            receipt = {
+                "destroyed": True, "all": True, "preview": False,
+                "results": [selected, removed, {"status": "REMOVED", "resource": "deployment"}],
+                "provider_change_plan": {"recovery_files_selected_for_deletion": [selected]},
+            }
+            environment = dict(os.environ, XDG_DATA_HOME=temporary, BASEHARBOR_TARGET=target, ARTIFACT_DIR=temporary)
+
+            def validate(candidate):
+                (root / "full-destroy.txt").write_text(json.dumps(candidate))
+                return subprocess.run(["bash", "-ec", receipt_check], env=environment, capture_output=True, text=True)
+
+            result = validate(receipt)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for label, candidate in {
+                "missing plan": dict(receipt, provider_change_plan={}),
+                "missing removal": dict(receipt, results=[selected, receipt["results"][2]]),
+                "foreign removal": dict(receipt, results=[selected, dict(removed, target="other")]),
+                "unexpected deletion": dict(receipt, results=[dict(selected, detail="other path"), removed]),
+                "preview": dict(receipt, preview=True),
+            }.items():
+                with self.subTest(label):
+                    self.assertNotEqual(validate(candidate).returncode, 0)
+            recovery.symlink_to(root / "missing")
+            result = validate(receipt)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("fixture recovery file remains", result.stderr)
+
     def test_operator_idp_cleanup_removes_verified_full_id_and_private_state(self):
         helper = Path(__file__).parent / "policy" / "operator-test-certificate.sh"
         with tempfile.TemporaryDirectory() as temporary:
