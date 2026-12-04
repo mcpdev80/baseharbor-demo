@@ -6,6 +6,12 @@ set -euo pipefail
 
 operator_test_idp_setup() {
   local operator_environment="${1:-dev}"
+  local claim_profile="${2:-}" defer_login=0
+  case "$claim_profile" in
+    "") ;;
+    editor) [ -n "${BASEHARBOR_SOURCE_REF:-}" ] || { echo "Editor membership fixture requires explicit candidate mode." >&2; return 2; }; defer_login=1 ;;
+    *) echo "Unsupported operator test claim profile." >&2; return 2 ;;
+  esac
   case "$operator_environment" in
     dev|test) ;;
     *) echo "Unsupported operator test environment: $operator_environment" >&2; return 2 ;;
@@ -94,7 +100,18 @@ operator_test_idp_setup() {
   curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"realm":"demo-operator-test","enabled":true,"registrationAllowed":false}' "$base" >/dev/null
   curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"username":"ci-test-operator","email":"ci-test-operator@example.invalid","firstName":"CI","lastName":"Operator","enabled":true,"emailVerified":true}' "$base/demo-operator-test/users" >/dev/null
   user_id="$(curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" "$base/demo-operator-test/users?username=ci-test-operator" | jq -er '.[0].id')"
+  if [ "$claim_profile" = editor ]; then
+    curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"name":"editor","path":"/editor","attributes":{}}' "$base/demo-operator-test/groups" >/dev/null
+    local group_id
+    group_id="$(curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" "$base/demo-operator-test/groups?search=editor" | jq -er '[.[] | select(.name == "editor" and .path == "/editor")] | if length == 1 then .[0].id else error("editor group missing or ambiguous") end')"
+    curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -X PUT "$base/demo-operator-test/users/$user_id/groups/$group_id" >/dev/null
+  fi
   curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data "{\"clientId\":\"baha-ci-test\",\"enabled\":true,\"publicClient\":true,\"standardFlowEnabled\":true,\"directAccessGrantsEnabled\":false,\"redirectUris\":[\"http://127.0.0.1:${callback_port}/callback\"],\"attributes\":{\"pkce.code.challenge.method\":\"S256\"}}" "$base/demo-operator-test/clients" >/dev/null
+  if [ "$claim_profile" = editor ]; then
+    local client_uuid
+    client_uuid="$(curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" "$base/demo-operator-test/clients?clientId=baha-ci-test" | jq -er '[.[] | select(.clientId == "baha-ci-test")] | if length == 1 then .[0].id else error("OIDC client missing or ambiguous") end')"
+    curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"name":"baseharbor-editor-group-claim","protocol":"openid-connect","protocolMapper":"oidc-group-membership-mapper","consentRequired":false,"config":{"full.path":"false","claim.name":"groups","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true"}}' "$base/demo-operator-test/clients/$client_uuid/protocol-mappers/models" >/dev/null
+  fi
 
   curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"newName":"test-x509-browser"}' "$base/demo-operator-test/authentication/flows/browser/copy" >/dev/null
   curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"provider":"auth-x509-client-username-form"}' "$base/demo-operator-test/authentication/flows/test-x509-browser/executions/execution" >/dev/null
@@ -116,13 +133,21 @@ operator_test_idp_setup() {
   python3 "$DEMO_ROOT/tests/policy/seed-operator-auth.py" \
     "$BASEHARBOR_DEMO_FIXTURE" "$BASEHARBOR_TARGET" "$operator_environment" "$BASEHARBOR_OPERATOR_OIDC_ISSUER" \
     "$BASEHARBOR_OPERATOR_OIDC_CLIENT_ID" "$callback_port"
-  operator_test_idp_login "$operator_environment"
+  if [ "$defer_login" -eq 0 ]; then
+    operator_test_idp_login "$operator_environment"
+  fi
 }
 
-# Re-authenticate the synthetic operator against the existing exact Target,
-# XDG owner, and PKCE issuer after a fixture step can change session state.
+# Re-authenticate the disposable fixture operator against the existing exact
+# Target, XDG owner, and PKCE issuer after a fixture step can change session state.
 operator_test_idp_login() {
   local operator_environment="${1:-dev}"
+  shift || true
+  local candidate_editor_bootstrap=0
+  if [ "${1:-}" = "--candidate-editor-fixture" ]; then
+    candidate_editor_bootstrap=1
+    shift
+  fi
   case "$operator_environment" in
     dev|test) ;;
     *) echo "Unsupported operator test environment: $operator_environment" >&2; return 2 ;;
@@ -135,7 +160,11 @@ operator_test_idp_login() {
     echo "CI test-certificate login context is incomplete." >&2
     return 2
   fi
-  "$BAHA" login -e "$operator_environment" --no-browser >"$dir/login.log" 2>&1 &
+  if [ "$candidate_editor_bootstrap" -eq 1 ] && [ -n "${BASEHARBOR_SOURCE_REF:-}" ] && [[ " $* " == *" --init-tenant "* ]]; then
+    env -u DEMO_ATOMIC_GATE -u BASEHARBOR_DEMO_OPERATOR_GATE "$BAHA" login -e "$operator_environment" --no-browser "$@" >"$dir/login.log" 2>&1 &
+  else
+    "$BAHA" login -e "$operator_environment" --no-browser "$@" >"$dir/login.log" 2>&1 &
+  fi
   login_pid=$!
   auth_url=""
   for _ in $(seq 1 40); do
