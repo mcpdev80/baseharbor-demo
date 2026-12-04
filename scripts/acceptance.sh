@@ -74,20 +74,9 @@ cleanup() {
   set +e
   cd "$DEMO_ROOT"
   printf '[acceptance] cleanup: begin (exit=%s)\n' "$status" >&2
-  # Resume only exact native resources in Core's current read-only owner
-  # inventory. A foreign paused sentinel is neither an error nor permission.
-  cleanup_preparation=0
-  bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup-preparation --unpause-owned || cleanup_preparation=$?
-  if [ "$status" -ne 0 ]; then
-    bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup || true
-  fi
-
-  cleanup_result=success
-  cleanup_exit=0
   state_root="${BASEHARBOR_STATE_DIR:-${XDG_DATA_HOME:-}/baseharbor}"
-  skip_registered_destroy=0
+  skip_full_destroy_cleanup=0
   if [ "$status" -eq 0 ] \
-    && [ "$cleanup_preparation" -eq 0 ] \
     && [ "${last_gate_activity:-}" = "full-destroy" ] \
     && [ "${last_executed_gate:-}" = "full-destroy" ] \
     && [ "${last_executed_gate_status:-}" = "PASS" ] \
@@ -101,10 +90,22 @@ cleanup() {
     && [ ! -L "$XDG_CONFIG_HOME/baseharbor" ] \
     && [ ! -e "$XDG_DATA_HOME/baseharbor" ] \
     && [ ! -L "$XDG_DATA_HOME/baseharbor" ]; then
-    skip_registered_destroy=1
+    skip_full_destroy_cleanup=1
   fi
-  if [ "$skip_registered_destroy" -eq 1 ]; then
-    printf '[acceptance] cleanup: skip duplicate registered destroy after verified full-destroy\n' >&2
+  # Resume only exact native resources in Core's current read-only owner
+  # inventory. A foreign paused sentinel is neither an error nor permission.
+  cleanup_preparation=0
+  if [ "$skip_full_destroy_cleanup" -eq 0 ]; then
+    bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup-preparation --unpause-owned || cleanup_preparation=$?
+    if [ "$status" -ne 0 ]; then
+      bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup || true
+    fi
+  fi
+
+  cleanup_result=success
+  cleanup_exit=0
+  if [ "$skip_full_destroy_cleanup" -eq 1 ]; then
+    printf '[acceptance] cleanup: skip owner preparation and duplicate registered destroy after verified full-destroy\n' >&2
   else
     printf '[acceptance] cleanup: destroy registered BaseHarbor state\n' >&2
     # Installation teardown includes provider handoffs and ordered native stops.

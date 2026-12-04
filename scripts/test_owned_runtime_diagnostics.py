@@ -35,7 +35,7 @@ if pathlib.Path(sys.argv[0]).name=='baha':
    time.sleep(120)
   if s.get('preview_error'):
    print('x509 unavailable token=private-token',file=sys.stderr)
-   sys.exit(3)
+   sys.exit(s.get('preview_error'))
   print(json.dumps(s['preview']))
  else: print(json.dumps({'status':'unavailable','error':'original diagnostic'}))
  sys.exit(0)
@@ -425,6 +425,9 @@ os.execv(sys.executable,[sys.executable,*args])
 
     def test_successful_terminal_full_destroy_skips_only_redundant_registered_destroy(self):
         self.handoff_foreign()
+        # If cleanup-preparation runs, this fake Core owner preview fails.
+        # A verified terminal full-destroy must skip it before the preview call.
+        self.state['preview_error'] = 1
         receipt_path = self.artifacts / 'recovery-qualified.json'
         receipt_path.write_text(json.dumps({
             'result': 'success', 'cleanup': 'pending',
@@ -434,10 +437,11 @@ os.execv(sys.executable,[sys.executable,*args])
             0, last_gate_activity='full-destroy', last_executed_gate='full-destroy',
             last_executed_gate_status='PASS')
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn('skip duplicate registered destroy after verified full-destroy', result.stderr)
+        self.assertIn('skip owner preparation and duplicate registered destroy after verified full-destroy',
+                      result.stderr)
         calls = self.recorded()
-        self.assertTrue(any(row['program'] == 'baha' and row['args'][:1] == ['destroy']
-                            and '--json' in row['args'] for row in calls))
+        self.assertFalse(any(row['program'] == 'baha' and row['args'][:1] == ['destroy']
+                             for row in calls), calls)
         self.assertFalse(any(row['program'] == 'baha' and '--yes' in row['args']
                              for row in calls))
         self.assertEqual([['--foreign-check'], ['--foreign-remove']],
@@ -454,7 +458,8 @@ os.execv(sys.executable,[sys.executable,*args])
             ('failed gate', 0, 'full-destroy', 'full-destroy', 'FAIL', 1, '', 0),
             ('config remains', 0, 'full-destroy', 'full-destroy', 'PASS', 0, 'config', 0),
             ('data remains', 0, 'full-destroy', 'full-destroy', 'PASS', 0, 'data', 0),
-            ('owner preparation failed', 0, 'full-destroy', 'full-destroy', 'PASS', 0, 'preview-error', 1),
+            ('owner preparation failed', 0, 'reconciliation', 'reconciliation', 'PASS', 0,
+             'preview-error', 1),
         ]
         for label, initial, activity, executed, gate_status, gate_failure, state, expected in controls:
             with self.subTest(control=label):
@@ -478,6 +483,13 @@ os.execv(sys.executable,[sys.executable,*args])
                 self.assertNotIn('skip duplicate registered destroy', result.stderr)
                 self.assertTrue(any(row['program'] == 'baha' and '--yes' in row['args']
                                     for row in self.recorded()))
+                if state == 'preview-error':
+                    self.assertTrue(any(row['program'] == 'baha'
+                                        and row['args'][:1] == ['destroy']
+                                        and '--json' in row['args']
+                                        for row in self.recorded()))
+                    receipt = json.loads((self.artifacts / 'failure-runtime/cleanup-preparation/scope-result.json').read_text())
+                    self.assertEqual('failure', receipt['outcome'])
 
     def test_real_cleanup_trap_preserves_original_error_and_foreign_pause(self):
         result = self.cleanup(19)
