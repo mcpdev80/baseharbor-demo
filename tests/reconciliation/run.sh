@@ -3,6 +3,11 @@ set -euo pipefail
 source "$DEMO_ROOT/tests/lib.sh"
 
 section "Reconciliation"
+if [ -n "${CI:-}" ]; then
+  source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
+  trap operator_test_idp_cleanup EXIT
+  operator_test_idp_setup dev
+fi
 
 (
   cd "$DEMO_ROOT"

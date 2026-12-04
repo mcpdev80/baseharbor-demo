@@ -3,6 +3,11 @@ set -euo pipefail
 source "$DEMO_ROOT/tests/lib.sh"
 
 section "Cross-application connectivity"
+if [ -n "${CI:-}" ]; then
+  source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
+  trap operator_test_idp_cleanup EXIT
+  operator_test_idp_setup dev
+fi
 companion_parent="$(mktemp -d "$DEMO_ROOT/.connectivity.XXXXXX")"
 companion="$companion_parent/companion-app"
 cp -a "$DEMO_ROOT/companion-app" "$companion"
@@ -22,6 +27,9 @@ cleanup_companion() {
     cat "$ARTIFACT_DIR/companion-cleanup.stderr.txt" >&2
     printf 'Companion cleanup failed; source retained at %s\n' "$companion" >&2
     [ "$status" -ne 0 ] || status="$cleanup_status"
+  fi
+  if [ -n "${CI:-}" ]; then
+    operator_test_idp_cleanup
   fi
   exit "$status"
 }
@@ -89,3 +97,6 @@ pass "Cross-App Isolation" "disconnect removed directed access"
 )
 trap - EXIT
 rm -rf "$companion_parent"
+if [ -n "${CI:-}" ]; then
+  operator_test_idp_cleanup
+fi
