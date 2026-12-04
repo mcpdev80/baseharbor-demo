@@ -83,6 +83,36 @@ def _rsplit_reason(reason):
         return reason.rsplit(marker, 1)[-1]
     return None
 
+def is_failed_atomic_full_destroy_capture():
+    # Core's official runtime workflow exports these values into acceptance.sh;
+    # acceptance invokes this helper with the failed gate before cleanup. The
+    # bounded failure record proves this is that gate's ERR capture, not the
+    # later cleanup-preparation/cleanup diagnostic.
+    if (mode != 'diagnostics' or gate != 'full-destroy' or
+            os.environ.get('CI') != 'true' or
+            os.environ.get('DEMO_ATOMIC_GATE') != '1' or
+            os.environ.get('GATE') != 'full-destroy' or
+            os.environ.get('BASEHARBOR_DEMO_OPERATOR_TRACE') != '1'):
+        return False
+    record_value = os.environ.get('DEMO_FAILURE_RECORD')
+    if not record_value:
+        return False
+    try:
+        artifacts = Path(os.environ['ARTIFACT_DIR']).resolve(strict=True)
+        record = Path(record_value)
+        if record.is_symlink() or record.name != 'failure-full-destroy.txt':
+            return False
+        if record.resolve(strict=True) != artifacts / 'failure-full-destroy.txt':
+            return False
+        if not record.is_file() or record.stat().st_size > 8192:
+            return False
+        detail = record.read_text(errors='replace')
+    except (KeyError, OSError, RuntimeError):
+        return False
+    return re.search(r'(?:^|/)tests/full-destroy/run\.sh:[0-9]+:', detail) is not None
+
+probe_failed_full_destroy = is_failed_atomic_full_destroy_capture()
+
 def owned_resources():
     # Capture the authoritative owner inventory ONCE, before any teardown can
     # mutate the runtime. The Core non-mutating preview is the snapshot; the
@@ -197,6 +227,7 @@ accounted = []
 selected = None
 resources = None
 podman_openbao_member_image_users = []
+podman_openbao_member_runtime_users = []
 phase = 'owner-preview'
 try:
     resources = owned_resources()
@@ -225,9 +256,12 @@ try:
         )
         inspect_format = '{{json .State}}'
         if capture_openbao_image_user:
-            # Keep the existing single inspect call and serialize only the four
-            # allowlisted values needed to diagnose Podman's exec user lookup.
-            inspect_format = '[{{json .State}},{{json .Image}},{{json .ImageDigest}},{{json .Config.User}}]'
+            # Keep one inspect call and serialize only the fields needed for
+            # the exact OpenBao member diagnosis. Mount source paths are parsed
+            # in memory and never retained.
+            inspect_format = ('[{{json .State}},{{json .Image}},{{json .ImageDigest}},'
+                              '{{json .Config.User}},{{json .Mounts}},'
+                              '{{json .HostConfig.UsernsMode}}]')
         # Podman race condition: Quadlet daemon may auto-collect containers
         # before we inspect them. Retry with backoff to tolerate the
         # difference between "owned but already removed" vs "truly missing".
@@ -255,9 +289,9 @@ try:
         try:
             if capture_openbao_image_user:
                 values = json.loads(inspect_result.stdout)
-                if not isinstance(values, list) or len(values) != 4:
+                if not isinstance(values, list) or len(values) != 6:
                     raise ValueError('unexpected OpenBao inspect fields')
-                state, image_id, image_digest, configured_user = values
+                state, image_id, image_digest, configured_user, mounts, userns_mode = values
                 if not isinstance(image_id, str) or not re.fullmatch(r'(?:sha256:)?[0-9a-f]{64}', image_id):
                     raise ValueError('invalid OpenBao image ID')
                 if image_digest is not None and (
@@ -270,6 +304,8 @@ try:
                     not re.fullmatch(r'[A-Za-z0-9_.:-]{0,128}', configured_user)
                 ):
                     raise ValueError('invalid OpenBao configured user')
+                if userns_mode is not None and not isinstance(userns_mode, str):
+                    raise ValueError('invalid OpenBao user namespace mode')
             else:
                 state = json.loads(inspect_result.stdout)
             if not isinstance(state, dict) or type(state.get('Paused')) is not bool:
@@ -280,6 +316,83 @@ try:
                     'image_digest': image_digest or None,
                     'configured_user': configured_user or None,
                 })
+                expected_image_id = '8b664b4dd46db74a327e373f7b9581e39a1447b7d788b9b69f664896683c14d5'
+                expected_image_digest = 'sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf'
+                normalized_image_id = image_id.removeprefix('sha256:')
+                exact_openbao_image = (
+                    normalized_image_id == expected_image_id and
+                    image_digest == expected_image_digest and configured_user == 'openbao'
+                )
+                if exact_openbao_image:
+                    destinations = []
+                    mounts_known = isinstance(mounts, list)
+                    if mounts_known:
+                        for mount in mounts:
+                            if not isinstance(mount, dict):
+                                mounts_known = False
+                                break
+                            destination = mount.get('Destination')
+                            if not isinstance(destination, str) or not destination.startswith('/'):
+                                mounts_known = False
+                                break
+                            destinations.append(os.path.normpath(destination))
+                    hides_etc = any(path == '/' or path == '/etc' for path in destinations) if mounts_known else None
+                    hides_passwd = any(path in ('/', '/etc', '/etc/passwd') for path in destinations) if mounts_known else None
+                    normalized_userns = (userns_mode or '').strip().lower()
+                    userns_category = normalized_userns if normalized_userns in {
+                        '', 'host', 'private', 'keep-id', 'auto', 'container', 'ns'
+                    } else 'other'
+                    diagnostic = {
+                        'mount_inventory': 'available' if mounts_known else 'unavailable',
+                        'mount_masks_etc': hides_etc,
+                        'mount_masks_passwd': hides_passwd,
+                        'userns_mode': userns_category or 'default',
+                        'numeric_probe': 'not_requested',
+                    }
+                    if probe_failed_full_destroy:
+                        # This fixed, read-only probe runs only at the image's
+                        # verified non-root UID:GID. It emits bounded markers;
+                        # raw stdout/stderr are classified and discarded.
+                        probe_script = (
+                            'uid=$(id -u) || exit 51; gid=$(id -g) || exit 52; '
+                            'printf "uid=%s\\ngid=%s\\n" "$uid" "$gid"; '
+                            'if [ ! -e /etc/passwd ]; then exit 41; fi; '
+                            'if [ ! -r /etc/passwd ]; then exit 42; fi; '
+                            "awk -F: '$0 ~ /^openbao:[^:]*:100:1000:/ { found=1 } END { exit(found ? 0 : 1) }' /etc/passwd"
+                        )
+                        probe = run([engine, 'exec', '--user', '100:1000', identity,
+                                     '/bin/sh', '-c', probe_script], native=True, limit=8)
+                        marker = probe.stdout.decode(errors='replace')
+                        id_matches = re.fullmatch('uid=([0-9]+)\ngid=([0-9]+)\n?', marker)
+                        observed_ids_match = id_matches is not None
+                        diagnostic['numeric_probe'] = 'started' if observed_ids_match else 'result_unavailable'
+                        if observed_ids_match:
+                            diagnostic['effective_uid_matches_image'] = id_matches.group(1) == '100'
+                            diagnostic['effective_gid_matches_image'] = id_matches.group(2) == '1000'
+                            exact_numeric_identity = (
+                                diagnostic['effective_uid_matches_image'] and
+                                diagnostic['effective_gid_matches_image']
+                            )
+                            diagnostic['numeric_identity'] = (
+                                'image_uid_gid' if exact_numeric_identity else 'uid_gid_mismatch'
+                            )
+                            if exact_numeric_identity:
+                                if probe.returncode == 0:
+                                    diagnostic['passwd_file'] = 'readable'
+                                    diagnostic['openbao_account'] = 'present_100_1000'
+                                elif probe.returncode == 41:
+                                    diagnostic['passwd_file'] = 'missing_or_unstatable'
+                                    diagnostic['openbao_account'] = 'unknown'
+                                elif probe.returncode == 42:
+                                    diagnostic['passwd_file'] = 'unreadable'
+                                    diagnostic['openbao_account'] = 'unknown'
+                                elif probe.returncode == 1:
+                                    diagnostic['passwd_file'] = 'readable'
+                                    diagnostic['openbao_account'] = 'missing_or_uid_gid_changed'
+                                else:
+                                    diagnostic['passwd_file'] = 'probe_error'
+                                    diagnostic['openbao_account'] = 'unknown'
+                    podman_openbao_member_runtime_users.append(diagnostic)
         except (ValueError, TypeError):
             errors.append('invalid owned container state: ' + identity)
             continue
@@ -340,6 +453,8 @@ scope_result = {
     'outcome': 'failure' if errors else 'success', 'accounted': accounted, 'errors': errors}
 if podman_openbao_member_image_users:
     scope_result['podman_openbao_member_image_users'] = podman_openbao_member_image_users
+if podman_openbao_member_runtime_users:
+    scope_result['podman_openbao_member_runtime_users'] = podman_openbao_member_runtime_users
 (output / 'scope-result.json').write_text(json.dumps(scope_result, indent=2) + '\n')
 if errors:
     print('fixture-owned runtime diagnostics/cleanup preparation incomplete; inspect scope-result.json', file=sys.stderr)
