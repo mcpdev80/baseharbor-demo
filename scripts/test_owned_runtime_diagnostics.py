@@ -47,7 +47,10 @@ identity=args[-1]
 if identity not in s['containers']: sys.exit(5)
 if args[:1]==['inspect']:
  if s.get('inspect_error'): sys.exit(6)
- print(json.dumps(s['containers'][identity]))
+ if len(args)>2 and args[1]=='--format' and '.ImageDigest' in args[2]:
+  print(json.dumps([s['containers'][identity], s['image_id'],
+                    s['image_digest'], s['configured_user']]))
+ else: print(json.dumps(s['containers'][identity]))
 elif args[:1]==['logs']:
  print('database readiness failed; token=private-token')
  print('Authorization: Bearer private-auth',file=sys.stderr)
@@ -113,6 +116,56 @@ class OwnedRuntimeTests(unittest.TestCase):
 
     def native_actions(self):
         return [row['args'] for row in self.recorded() if row['program'] in ('docker', 'podman')]
+
+    def select_openbao_member(self, *, runtime='podman', service='openbao-member-1'):
+        identity = 'e' * 64
+        name = self.project + '-' + service
+        self.env['BASEHARBOR_TEST_RUNTIME'] = runtime
+        self.state['preview']['resources'] = [{
+            'target': self.target, 'project': self.project,
+            'kind': 'container', 'name': name}]
+        self.state['rows'] = [[identity, name, self.project, self.project,
+                               service, service]]
+        self.state['containers'] = {identity: {'Paused': False, 'Running': True}}
+        self.state['image_id'] = 'sha256:' + '1' * 64
+        self.state['image_digest'] = 'sha256:' + '2' * 64
+        self.state['configured_user'] = '1000:1000'
+        return identity
+
+    def test_podman_owned_openbao_image_user_is_in_scope_result(self):
+        identity = self.select_openbao_member()
+        result = self.invoke()
+        self.assertEqual(0, result.returncode, result.stderr)
+        receipt_path = self.artifacts / 'failure-runtime/test/scope-result.json'
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual('success', receipt['outcome'])
+        self.assertEqual([{
+            'image_id': 'sha256:' + '1' * 64,
+            'image_digest': 'sha256:' + '2' * 64,
+            'configured_user': '1000:1000',
+        }], receipt['podman_openbao_member_image_users'])
+        self.assertFalse(any(path.name.endswith('.openbao-image-user.json')
+                             for path in self.artifacts.rglob('*') if path.is_file()))
+        inspect = [args for args in self.native_actions() if args[0] == 'inspect']
+        self.assertEqual([['inspect', '--format',
+                           '[{{json .State}},{{json .Image}},{{json .ImageDigest}},{{json .Config.User}}]',
+                           identity]], inspect)
+        self.assertFalse(any(args[0] == 'exec' for args in self.native_actions()))
+        log_path = self.artifacts / 'failure-runtime/test' / (identity + '.log')
+        self.assertNotIn('sha256:' + '1' * 64, log_path.read_text())
+
+    def test_openbao_image_user_is_omitted_for_docker_and_other_podman_service(self):
+        for runtime, service in (('docker', 'openbao-member-1'),
+                                 ('podman', 'openbao-member-2')):
+            with self.subTest(runtime=runtime, service=service):
+                identity = self.select_openbao_member(runtime=runtime, service=service)
+                self.calls.unlink(missing_ok=True)
+                result = self.invoke()
+                self.assertEqual(0, result.returncode, result.stderr)
+                receipt = json.loads((self.artifacts / 'failure-runtime/test/scope-result.json').read_text())
+                self.assertNotIn('podman_openbao_member_image_users', receipt)
+                inspect = [args for args in self.native_actions() if args[0] == 'inspect']
+                self.assertEqual([['inspect', '--format', '{{json .State}}', identity]], inspect)
 
     def handoff_foreign(self, check_error=0, remove_error=0):
         (self.fixture / 'new-edit-foreign.json').write_text('private fake owner receipt')
