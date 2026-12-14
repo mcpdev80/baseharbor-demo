@@ -74,6 +74,7 @@ try:
         "baseharbor.node.status",
         "baseharbor.app.stop",
         "baseharbor.app.preflight",
+        "baseharbor.env.destroy",
         "baseharbor.secret.list",
         "baseharbor.secret.set",
         "baseharbor.secret.delete",
@@ -183,6 +184,7 @@ try:
         "baseharbor.policy.explain",
     }
     destructive = {
+        "baseharbor.env.destroy",
         "baseharbor.installation.destroy",
         "baseharbor.node.disconnect",
         "baseharbor.control-plane.destroy",
