@@ -31,6 +31,94 @@ jq -e --slurpfile gates "$GATE_REGISTRY" '
   ([.[][]] | sort) == ([$gates[0][].name] | sort)
 ' "$SUITE_REGISTRY" >/dev/null
 
+declare -A selected=()
+declare -A gate_status=()
+full_suite=0
+last_gate_activity=""
+last_executed_gate=""
+last_executed_gate_status=""
+gate_failure_seen=0
+
+gate_exists() {
+  jq -e --arg gate "$1" 'any(.[]; .name == $gate)' "$GATE_REGISTRY" >/dev/null
+}
+
+select_gate() {
+  local gate="$1"
+  gate_exists "$gate" || {
+    echo "Unknown demo acceptance gate: $gate" >&2
+    exit 2
+  }
+  selected["$gate"]=1
+}
+
+if [ -n "${DEMO_SUITE:-}" ]; then
+  if [ -n "${DEMO_GROUPS:-}" ] || [ "$#" -ne 0 ]; then
+    echo "DEMO_SUITE cannot be combined with DEMO_GROUPS or positional gates." >&2
+    exit 2
+  fi
+  jq -e --arg suite "$DEMO_SUITE" 'has($suite)' "$SUITE_REGISTRY" >/dev/null || {
+    echo "Unknown demo acceptance suite: $DEMO_SUITE" >&2
+    exit 2
+  }
+  full_suite=1
+  while IFS= read -r gate; do
+    select_gate "$gate"
+  done < <(jq -r --arg suite "$DEMO_SUITE" '.[$suite][]' "$SUITE_REGISTRY")
+elif [ "$#" -eq 0 ] && [ -z "${DEMO_GROUPS:-}" ]; then
+  full_suite=1
+  while IFS= read -r gate; do
+    select_gate "$gate"
+  done < <(jq -r '.[] | select(.name != "team-authority") | .name' "$GATE_REGISTRY")
+else
+  if [ -n "${DEMO_GROUPS:-}" ]; then
+    IFS=',' read -r -a env_groups <<< "$DEMO_GROUPS"
+    for gate in "${env_groups[@]}"; do
+      select_gate "$gate"
+    done
+  fi
+  for gate in "$@"; do
+    select_gate "$gate"
+  done
+fi
+
+if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
+  changed=1
+  while [ "$changed" -eq 1 ]; do
+    changed=0
+    for gate in "${!selected[@]}"; do
+      while IFS= read -r dependency; do
+        [ -n "$dependency" ] || continue
+        gate_exists "$dependency" || {
+          echo "Gate $gate requires unknown gate $dependency" >&2
+          exit 2
+        }
+        if [ "${selected[$dependency]:-0}" != "1" ]; then
+          selected["$dependency"]=1
+          changed=1
+        fi
+      done < <(jq -r --arg gate "$gate" '.[] | select(.name == $gate) | .requires[]' "$GATE_REGISTRY")
+    done
+  done
+fi
+
+if [ "${selected[team-authority]:-0}" = "1" ]; then
+  if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ] || [ "${#selected[@]}" -ne 1 ]; then
+    echo "The team-authority gate requires a separate atomic acceptance fixture." >&2
+    exit 2
+  fi
+  team_target="atomic-${BASEHARBOR_TEST_RUNTIME:-docker}-team-authority"
+  if [ "${BASEHARBOR_TARGET:-$team_target}" != "$team_target" ]; then
+    echo "The team-authority gate requires the dedicated Target $team_target." >&2
+    exit 2
+  fi
+  export BASEHARBOR_TARGET="$team_target"
+  if [ "$(systemctl --user show "baseharbor-core-$team_target.service" --property=LoadState --value)" != "not-found" ]; then
+    echo "The team-authority gate requires a fresh management service." >&2
+    exit 2
+  fi
+fi
+
 if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
   export BASEHARBOR_RUNTIME_IMAGE="${BASEHARBOR_RUNTIME_IMAGE:-localhost/baseharbor-runtime:demo-candidate-${BASEHARBOR_SOURCE_REF}}"
 fi
@@ -161,77 +249,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-
-declare -A selected=()
-declare -A gate_status=()
-full_suite=0
-last_gate_activity=""
-last_executed_gate=""
-last_executed_gate_status=""
-gate_failure_seen=0
-
-gate_exists() {
-  jq -e --arg gate "$1" 'any(.[]; .name == $gate)' "$GATE_REGISTRY" >/dev/null
-}
-
-select_gate() {
-  local gate="$1"
-  gate_exists "$gate" || {
-    echo "Unknown demo acceptance gate: $gate" >&2
-    exit 2
-  }
-  selected["$gate"]=1
-}
-
-if [ -n "${DEMO_SUITE:-}" ]; then
-  if [ -n "${DEMO_GROUPS:-}" ] || [ "$#" -ne 0 ]; then
-    echo "DEMO_SUITE cannot be combined with DEMO_GROUPS or positional gates." >&2
-    exit 2
-  fi
-  jq -e --arg suite "$DEMO_SUITE" 'has($suite)' "$SUITE_REGISTRY" >/dev/null || {
-    echo "Unknown demo acceptance suite: $DEMO_SUITE" >&2
-    exit 2
-  }
-  full_suite=1
-  while IFS= read -r gate; do
-    select_gate "$gate"
-  done < <(jq -r --arg suite "$DEMO_SUITE" '.[$suite][]' "$SUITE_REGISTRY")
-elif [ "$#" -eq 0 ] && [ -z "${DEMO_GROUPS:-}" ]; then
-  full_suite=1
-  while IFS= read -r gate; do
-    select_gate "$gate"
-  done < <(jq -r '.[].name' "$GATE_REGISTRY")
-else
-  if [ -n "${DEMO_GROUPS:-}" ]; then
-    IFS=',' read -r -a env_groups <<< "$DEMO_GROUPS"
-    for gate in "${env_groups[@]}"; do
-      select_gate "$gate"
-    done
-  fi
-  for gate in "$@"; do
-    select_gate "$gate"
-  done
-fi
-
-if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
-  changed=1
-  while [ "$changed" -eq 1 ]; do
-    changed=0
-    for gate in "${!selected[@]}"; do
-      while IFS= read -r dependency; do
-        [ -n "$dependency" ] || continue
-        gate_exists "$dependency" || {
-          echo "Gate $gate requires unknown gate $dependency" >&2
-          exit 2
-        }
-        if [ "${selected[$dependency]:-0}" != "1" ]; then
-          selected["$dependency"]=1
-          changed=1
-        fi
-      done < <(jq -r --arg gate "$gate" '.[] | select(.name == $gate) | .requires[]' "$GATE_REGISTRY")
-    done
-  done
-fi
 
 record_group() {
   local gate="$1"

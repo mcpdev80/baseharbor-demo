@@ -71,7 +71,9 @@ class WorkstationCommandError(RuntimeError):
         self.payload = {}
         if detail:
             try:
-                self.payload = json.loads(detail[-1]).get('error', {})
+                payload = json.loads(detail[-1]).get('error', {})
+                if isinstance(payload, dict):
+                    self.payload = payload
             except (AttributeError, ValueError):
                 pass
         summary = detail[-1][:240] if detail else 'no error detail'
@@ -151,19 +153,23 @@ class Workstation:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
             if after_admission is not None and response.status == 202:
-                after_admission()
+                after_admission(response.getheader('Location'))
             if lose_receipt and response.status == 202:
                 return response.status, response.getheader('Location')
             payload = response.read(1024 * 1024 + 1)
             if len(payload) > 1024 * 1024:
                 raise RuntimeError('Core response exceeded the fixture limit')
+            if response.status >= 400 and response.headers.get_content_type() != 'application/json':
+                return response.status, None
             return response.status, json.loads(payload) if payload else None
         finally:
             connection.close()
 
     def execute(self, operation, application, environment, arguments, request_key, lose_receipt=False,
                 after_admission=None):
-        context = {'application': application, 'environment': environment, 'target': self.target}
+        context = {'environment': environment, 'target': self.target}
+        if application:
+            context['application'] = application
         request = {'operation_id': operation, 'context': context, 'input': arguments}
         status, execution = self.request('POST', '/api/v1/machine/executions', request, request_key,
                                          lose_receipt=lose_receipt, after_admission=after_admission)
@@ -174,17 +180,24 @@ class Workstation:
                 raise RuntimeError('Core did not provide an execution location')
             return execution
         execution_id = execution['execution_id']
-        deadline = time.monotonic() + 120
-        while execution['state'] in ('pending', 'running'):
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f'Core did not complete {operation}')
-            time.sleep(0.5)
+        if execution['state'] in ('pending', 'running'):
             path = '/api/v1/machine/executions/' + quote(execution_id, safe='')
-            status, execution = self.request('GET', path)
-            if status != 200:
-                raise RuntimeError(f'Core refused {operation} result with HTTP {status}')
+            execution = self.wait_for_execution(path)
         if (execution['execution_id'] != execution_id or execution['operation_id'] != operation
                 or execution['context'] != context or not execution['actor']['subject']
                 or execution['state'] not in ('succeeded', 'failed', 'cancelled')):
             raise RuntimeError(f'Core returned an inconsistent {operation} execution')
         return execution
+
+    def wait_for_execution(self, path):
+        if not path or not path.startswith('/api/v1/machine/executions/'):
+            raise RuntimeError('Core did not provide a valid execution location')
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            status, execution = self.request('GET', path)
+            if status != 200:
+                raise RuntimeError(f'Core refused the execution result with HTTP {status}')
+            if execution['state'] not in ('pending', 'running'):
+                return execution
+            time.sleep(0.5)
+        raise TimeoutError('Core did not complete the admitted execution')

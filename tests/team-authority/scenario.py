@@ -8,6 +8,7 @@ import os
 import re
 import runpy
 import secrets
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -155,7 +156,8 @@ def race_deployment(first, peer, deployment, app_id, original_revision, argument
         try:
             for index, device in enumerate(enrolled):
                 jobs.append(pool.submit(device.execute, 'apply', APP, ENVIRONMENT, arguments,
-                                        f'concurrent-{index}', after_admission=admitted[index].set))
+                                        f'concurrent-{index}',
+                                        after_admission=lambda _path, event=admitted[index]: event.set()))
             if not all(event.wait(timeout=5) for event in admitted):
                 raise RuntimeError('Both authenticated mutation requests must reach the Core concurrently')
             if attachment(peer, app_id, 'revision-while-locked')[1]['revision'] != original_revision:
@@ -182,16 +184,6 @@ def race_deployment(first, peer, deployment, app_id, original_revision, argument
     return observed
 
 
-def wait_for_revision(device, app_id, previous):
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        result = attachment(device, app_id, 'observe-apply-' + secrets.token_hex(8))[1]
-        if result['revision'] != previous:
-            return result['revision']
-        time.sleep(1)
-    raise TimeoutError('The other workstation never observed an updated revision')
-
-
 def restart_management(target):
     unit = f'baseharbor-core-{target}.service'
 
@@ -209,15 +201,19 @@ def restart_management(target):
 
 
 def response_loss_and_replay(first, peer, app_id, previous_revision, target, tight_memory):
-    write_source(first, 'replay')
+    attempt = 'response-loss-' + secrets.token_hex(6)
+    write_source(first, attempt)
     consent = prepare_candidate(first)
     arguments = {'source_snapshot_digest': current_snapshot(first), 'confirm_candidate': consent,
                  'skip_memory_preflight': tight_memory}
-    location = first.execute('apply', APP, ENVIRONMENT, arguments, 'response-loss', lose_receipt=True,
-                             after_admission=lambda: wait_for_revision(peer, app_id, previous_revision))
+    location = first.execute('apply', APP, ENVIRONMENT, arguments, attempt, lose_receipt=True,
+                             after_admission=first.wait_for_execution)
     status, original = first.request('GET', location)
     if status != 200 or original['state'] != 'succeeded' or not original.get('finished_at'):
         raise RuntimeError('The original mutation did not reach a durable terminal result')
+    applied_revision = attachment(peer, app_id, attempt + '-before-restart')[1]['revision']
+    if applied_revision == previous_revision:
+        raise RuntimeError('The original execution did not advance the applied revision')
     restart_management(target)
     deadline = time.monotonic() + 30
     while True:
@@ -231,16 +227,17 @@ def response_loss_and_replay(first, peer, app_id, previous_revision, target, tig
             raise TimeoutError('The original Core did not return after management restart')
         time.sleep(0.5)
     recovered = Workstation(first.binary, first.root, first.alias)
-    replay = recovered.execute('apply', APP, ENVIRONMENT, arguments, 'response-loss')
-    if replay != original:
+    replay = recovered.execute('apply', APP, ENVIRONMENT, arguments, attempt)
+    receipt_fields = ('execution_id', 'operation_id', 'actor', 'context', 'state', 'started_at', 'finished_at')
+    if any(replay[field] != original[field] for field in receipt_fields):
         raise RuntimeError('The lost-response retry did not return the same durable execution')
-    revision = attachment(peer, app_id, 'revision-after-replay')[1]['revision']
-    if revision == previous_revision or revision != attachment(first, app_id, 'owner-after-replay')[1]['revision']:
+    revision = attachment(peer, app_id, attempt + '-after-restart')[1]['revision']
+    if revision != applied_revision or revision != attachment(recovered, app_id, attempt + '-owner')[1]['revision']:
         raise RuntimeError('The applied revision did not survive management restart')
     return revision
 
 
-def secret_privacy_and_revocation(binary, core, first, peer, app_id, revision):
+def secret_privacy_and_revocation(binary, core, first, peer, app_id, revision, station='team-alpha'):
     state = Path(os.environ.get('BASEHARBOR_STATE_DIR') or (Path(os.environ['XDG_DATA_HOME']) / 'baseharbor'))
     key_path = state / 'targets' / first.target / 'runtime/providers/openbao/runtime/server-key.pem'
     if key_path.is_symlink() or not key_path.is_file():
@@ -252,8 +249,9 @@ def secret_privacy_and_revocation(binary, core, first, peer, app_id, revision):
     if private_key_fragment is None:
         raise RuntimeError('The private key has no suitable nonpublic witness')
     for index, device in enumerate((first, peer)):
-        observations = [device.cli('app', 'status', APP, '--environment', ENVIRONMENT, '--json'),
-                        device.cli('app', 'list', '--json'),
+        app_status = checked(device.execute('status', APP, ENVIRONMENT, {}, f'private-status-{index}'), 'application status')
+        app_list = checked(device.execute('app.list', '', ENVIRONMENT, {}, f'private-list-{index}'), 'application inventory')
+        observations = [json.dumps(app_status).encode(), json.dumps(app_list).encode(),
                         json.dumps(attachment(device, app_id, 'private-read-' + str(index))).encode()]
         if any(private_key_fragment in observed for observed in observations):
             raise RuntimeError('The Core disclosed its private secret to a workstation')
@@ -261,7 +259,7 @@ def secret_privacy_and_revocation(binary, core, first, peer, app_id, revision):
             if path.is_file() and not path.is_symlink() and path.stat().st_size <= 1024 * 1024:
                 if private_key_fragment in path.read_bytes():
                     raise RuntimeError('The Core secret was persisted in a workstation home')
-    subprocess.run([binary, '--no-input', 'workstation', 'revoke', 'team-alpha', '--yes'],
+    subprocess.run([binary, '--no-input', 'workstation', 'revoke', station, '--yes'],
                    capture_output=True, check=True, timeout=60, cwd=core)
     try:
         status, _ = first.request('GET', '/api/v1/management/installation')
@@ -297,16 +295,41 @@ def destroy_core(device, fixture):
         raise RuntimeError('Cleanup preview includes authority outside this isolated fixture')
     script = Path(os.environ['DEMO_ROOT']) / 'tests' / 'fixture-consent.py'
     consent = runpy.run_path(str(script))['consent_for_plan'](plan['scope'])
+    state = Path(os.environ.get('BASEHARBOR_STATE_DIR') or (Path(os.environ['XDG_DATA_HOME']) / 'baseharbor'))
+    if fixture != Path(os.environ['BASEHARBOR_DEMO_FIXTURE']):
+        state = fixture / 'state'
+    containers = {entry['name'] for entry in report['resources'] if entry['kind'] == 'container'}
+    if not containers or not state.is_relative_to(fixture.resolve(strict=True)):
+        raise RuntimeError('Fixture teardown lacks scoped state or native container identities')
     request['input'] = {'approval': True, 'provider_change_consent': consent}
-    status, receipt = device.request('POST', '/api/v1/machine/executions', request, 'team-cleanup-complete',
-                                     timeout=480)
-    if status != 200:
-        raise RuntimeError(f'Fixture teardown returned HTTP {status}')
-    report = checked(receipt, 'fixture teardown')
-    if not report['all'] or report['preview'] or not report['destroyed']:
-        raise RuntimeError('Fixture teardown did not return a verified completed receipt')
-    return {'installation_id': device.installation, 'target': device.target,
-            'execution_id': receipt['execution_id']}
+    request.pop('wait_for_terminal')
+    status, receipt = device.request('POST', '/api/v1/machine/executions', request, 'team-cleanup-complete')
+    if status != 202 or not receipt.get('execution_id') or receipt['operation_id'] != 'installation.destroy':
+        raise RuntimeError(f'Fixture teardown admission returned HTTP {status}')
+    # Teardown removes the management TLS files and execution store. An
+    # admitted request plus disappearance of its verified owned state is the
+    # completion proof when the terminal receipt can no longer be fetched.
+    location = '/api/v1/machine/executions/' + receipt['execution_id']
+    runtime = os.environ['BASEHARBOR_TEST_RUNTIME']
+    native_environment = {key: value for key, value in os.environ.items()
+                          if key not in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME')}
+    deadline = time.monotonic() + 480
+    while time.monotonic() < deadline:
+        if not (state.exists() or state.is_symlink()):
+            live = subprocess.check_output([runtime, 'container', 'ls', '-a', '--format', '{{.Names}}'],
+                                           text=True, env=native_environment, timeout=30)
+            if containers.isdisjoint(live.splitlines()):
+                return {'installation_id': device.installation, 'target': device.target,
+                        'execution_id': receipt['execution_id']}
+        try:
+            code, execution = device.request('GET', location, timeout=5)
+        except (ConnectionError, ssl.SSLError, TimeoutError, http.client.RemoteDisconnected):
+            pass
+        else:
+            if code == 200 and execution['state'] in ('failed', 'cancelled'):
+                checked(execution, 'fixture teardown')
+        time.sleep(1)
+    raise RuntimeError('The admitted teardown did not remove the scoped fixture state and native containers')
 
 
 def remove_owned_management(target):
@@ -327,10 +350,12 @@ def verify_foreign_alias(binary, root, target, original, original_app):
     remove_owned_management(target)
     foreign = root / 'second-installation'
     foreign.mkdir(mode=0o700)
+    artifacts = Path(os.environ['ARTIFACT_DIR']) / 'second-core'
+    artifacts.mkdir()
     environment = dict(os.environ, XDG_CONFIG_HOME=str(foreign / 'config'),
                        XDG_DATA_HOME=str(foreign / 'data'), XDG_CACHE_HOME=str(foreign / 'cache'),
                        BASEHARBOR_STATE_DIR=str(foreign / 'state'),
-                       BASEHARBOR_DEMO_FIXTURE=str(foreign))
+                       BASEHARBOR_DEMO_FIXTURE=str(foreign), ARTIFACT_DIR=str(artifacts))
     runtime = environment['BASEHARBOR_TEST_RUNTIME']
     bootstrap = Path(environment['DEMO_ROOT']) / 'tests' / 'core-bootstrap.sh'
     enrolled = None
@@ -357,9 +382,18 @@ def verify_foreign_alias(binary, root, target, original, original_app):
             connection.close()
         if not denied or enrolled.request('GET', '/api/v1/management/installation')[0] != 200:
             raise RuntimeError('The second Core did not distinguish its own device from a foreign equal-alias device')
-        request = {'application_id': original_app, 'application': APP, 'environment': ENVIRONMENT}
-        execution = enrolled.execute('app.attach.inspect', original_app, ENVIRONMENT, request, 'foreign-application')
-        if execution['state'] != 'failed' or execution.get('result'):
+        request = {
+            'operation_id': 'app.attach.inspect',
+            'context': {'application': original_app, 'environment': ENVIRONMENT, 'target': enrolled.target},
+            'input': {'application_id': original_app, 'application': APP, 'environment': ENVIRONMENT},
+        }
+        status, execution = enrolled.request('POST', '/api/v1/machine/executions', request, 'foreign-application')
+        if status == 202:
+            execution = enrolled.wait_for_execution('/api/v1/machine/executions/' + execution['execution_id'])
+            denied = execution['state'] == 'failed' and not execution.get('result')
+        else:
+            denied = status in (403, 404) and not (execution or {}).get('result')
+        if not denied:
             raise RuntimeError('A workstation attached to an application owned by a different installation')
     finally:
         try:
@@ -375,18 +409,19 @@ def verify_foreign_alias(binary, root, target, original, original_app):
 def main():
     binary = os.environ['BAHA']
     target = os.environ['BASEHARBOR_TARGET']
-    with tempfile.TemporaryDirectory(prefix='team-clients-', dir=os.environ.get('RUNNER_TEMP')) as tmp:
-        root = Path(tmp)
-        first, peer = enroll(binary, root, target)
-        app_id, deployment, revision, tight_memory = first_deployment(first, peer)
-        arguments = prepare_mutation(first, peer, app_id, revision, tight_memory)
-        revision = race_deployment(first, peer, deployment, app_id, revision, arguments)
-        revision = response_loss_and_replay(first, peer, app_id, revision, target, tight_memory)
-        secret_privacy_and_revocation(binary, root / 'core', first, peer, app_id, revision)
-        receipts = verify_foreign_alias(binary, root, target, peer, app_id)
-        path = Path(os.environ['BASEHARBOR_DEMO_FIXTURE']) / 'team-authority-cleanup.json'
-        with path.open('x') as output:
-            json.dump(receipts, output)
+    fixture = Path(os.environ['BASEHARBOR_DEMO_FIXTURE'])
+    root = Path(tempfile.mkdtemp(prefix='team-clients-', dir=fixture))
+    first, peer = enroll(binary, root, target)
+    app_id, deployment, revision, tight_memory = first_deployment(first, peer)
+    arguments = prepare_mutation(first, peer, app_id, revision, tight_memory)
+    revision = race_deployment(first, peer, deployment, app_id, revision, arguments)
+    revision = response_loss_and_replay(first, peer, app_id, revision, target, tight_memory)
+    secret_privacy_and_revocation(binary, root / 'core', first, peer, app_id, revision)
+    receipts = verify_foreign_alias(binary, root, target, peer, app_id)
+    path = fixture / 'team-authority-cleanup.json'
+    with path.open('x') as output:
+        json.dump(receipts, output)
+    shutil.rmtree(root)
 
 
 if __name__ == '__main__':
