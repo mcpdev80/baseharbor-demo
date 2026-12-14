@@ -184,6 +184,11 @@
       "key-value-management-ui"
     ]
   },
+  "team-authority": {
+    "class": "runtime",
+    "profile": "recovery",
+    "capabilities": ["control-plane", "workload"]
+  },
   "control-plane-recovery": {
     "class": "integration",
     "profile": "control-plane-recovery",

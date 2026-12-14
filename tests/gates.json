@@ -84,6 +84,10 @@
     ]
   },
   {
+    "name": "team-authority",
+    "requires": []
+  },
+  {
     "name": "full-destroy",
     "requires": [
       "lifecycle"

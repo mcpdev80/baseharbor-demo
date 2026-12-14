@@ -42,10 +42,16 @@ jobs:
           mcp=false
           owned_runtime_tests=false
           unresolved=()
+          only_team_registry_changed() {
+            local path="$1" filter="$2" previous current
+            previous=$(git show "$base:$path" | jq -cS "$filter") || return 1
+            current=$(jq -cS "$filter" "$path") || return 1
+            [[ "$previous" == "$current" ]]
+          }
           while IFS= read -r -d '' path; do
             case "$path" in
               .github/workflows/pr-config-matrix.yml|baseharbor-core.ref|compose.yaml|scripts/install-baseharbor.sh|tests/lib.sh|tests/config-matrix/*) selected[config-matrix]=1 ;;
-              scripts/acceptance.sh) selected[config-matrix]=1; selected[full-destroy]=1; owned_runtime_tests=true ;;
+              scripts/acceptance.sh) selected[config-matrix]=1; selected[full-destroy]=1; selected[team-authority]=1; owned_runtime_tests=true ;;
               scripts/failure-runtime-diagnostics.sh) selected[config-matrix]=1; owned_runtime_tests=true ;;
               scripts/test_owned_runtime_diagnostics.py) owned_runtime_tests=true ;;
               tests/connectivity/run.sh) selected[connectivity]=1 ;;
@@ -53,6 +59,16 @@ jobs:
               tests/mcp/*) mcp=true ;;
               tests/policy/operator-test-certificate.sh|tests/policy/run.sh|tests/policy/README.md|tests/policy/seed-operator-auth.py) selected[policy]=1 ;;
               tests/reconciliation/run.sh) selected[reconciliation]=1 ;;
+              tests/team-authority/*) selected[team-authority]=1 ;;
+              tests/gates.json)
+                only_team_registry_changed "$path" 'map(select(.name != "team-authority"))' || unresolved+=("$path")
+                selected[team-authority]=1 ;;
+              tests/gate-resources.json)
+                only_team_registry_changed "$path" 'del(."team-authority")' || unresolved+=("$path")
+                selected[team-authority]=1 ;;
+              tests/pre-release-suites.json)
+                only_team_registry_changed "$path" 'del(.team)' || unresolved+=("$path")
+                selected[team-authority]=1 ;;
               tests/guided/drive.py|tests/guided/test_consent_capture.py|tests/test_fixture_consent.py) guided=true ;;
               tests/fixture-consent.py|tests/guided/*) guided=true; selected[config-matrix]=1 ;;
               README.md|docs/*.md) ;;
@@ -64,7 +80,7 @@ jobs:
             exit 1
           fi
           gates=()
-          for gate in config-matrix policy connectivity reconciliation full-destroy; do
+          for gate in config-matrix policy connectivity reconciliation full-destroy team-authority; do
             if [[ "${selected[$gate]:-0}" == 1 ]]; then
               gates+=("$gate")
             fi
