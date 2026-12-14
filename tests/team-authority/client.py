@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 
-def issue_invitation(binary, core_root, target, station, invitation):
+def issue_invitation(binary, core_root, target, station, invitation, environment=None):
     args = [binary, 'onboard', '--invite', '--target', target, '--name', station,
             '--login', station, '--email', f'{station}@example.invalid',
             '--station', station, '--certificate-ttl', '1d', '--output', str(invitation)]
@@ -28,7 +28,7 @@ def issue_invitation(binary, core_root, target, station, invitation):
     process = None
     try:
         process = subprocess.Popen(args, stdin=terminal, stdout=terminal,
-                                   stderr=terminal, cwd=core_root)
+                                   stderr=terminal, cwd=core_root, env=environment)
         os.close(terminal)
         terminal = None
         while process.poll() is None:
@@ -65,19 +65,36 @@ def issue_invitation(binary, core_root, target, station, invitation):
             os.close(terminal)
 
 
+class WorkstationCommandError(RuntimeError):
+    def __init__(self, command, result):
+        detail = result.stderr.decode(errors='replace').strip().splitlines()
+        self.payload = {}
+        if detail:
+            try:
+                self.payload = json.loads(detail[-1]).get('error', {})
+            except (AttributeError, ValueError):
+                pass
+        summary = detail[-1][:240] if detail else 'no error detail'
+        super().__init__(f'Workstation command {command} failed with exit {result.returncode}: {summary}')
+
+
 class Workstation:
-    def __init__(self, binary, root, alias, invitation):
-        root.mkdir(mode=0o700)
+    def __init__(self, binary, root, alias, invitation=None):
+        self.root = root
+        self.alias = alias
         self.checkout = root / 'checkout'
-        self.checkout.mkdir(mode=0o700)
+        if invitation is not None:
+            root.mkdir(mode=0o700)
+            self.checkout.mkdir(mode=0o700)
         self.environment = dict(os.environ, HOME=str(root), XDG_CONFIG_HOME=str(root / 'config'),
                                 XDG_DATA_HOME=str(root / 'data'), XDG_CACHE_HOME=str(root / 'cache'),
                                 BASEHARBOR_STATE_DIR=str(root / 'state'))
         for key in ('BASEHARBOR_TARGET', 'BASEHARBOR_CONNECTION_PROFILE', 'BASEHARBOR_DEMO_OPERATOR_GATE'):
             self.environment.pop(key, None)
         self.binary = binary
-        self.cli('onboard', '--import', str(invitation), '--target-name', alias,
-                 '--skip-host-trust', '--skip-hosts')
+        if invitation is not None:
+            self.cli('onboard', '--import', str(invitation), '--target-name', alias,
+                     '--skip-host-trust', '--skip-hosts')
         self.environment['BASEHARBOR_TARGET'] = alias
         profile_path = root / 'state' / 'remote-connections' / alias / 'profile.json'
         profile = json.loads(profile_path.read_text())
@@ -94,28 +111,35 @@ class Workstation:
         ca = profile['trust']['ca_pem']
         if hashlib.sha256(ca.encode()).hexdigest() != profile['trust']['sha256']:
             raise RuntimeError('Workstation enrollment did not preserve the Core CA pin')
-        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        self.tls.minimum_version = ssl.TLSVersion.TLSv1_3
-        self.tls.load_verify_locations(cadata=ca)
         identity = Path(profile['device']['identity_dir']).resolve(strict=True)
         if not identity.is_relative_to(root.resolve(strict=True)):
             raise RuntimeError('Workstation certificate material escaped its private home')
-        self.tls.load_cert_chain(identity / 'certificate.pem', identity / 'private-key.pem')
+        self.trust = ca
+        self.identity = identity
+        self.tls = self.tls_for_core(ca)
         status, observed = self.request('GET', '/api/v1/management/installation')
         if (status != 200 or observed['installation_id'] != self.installation
                 or observed['tenant_id'] != self.tenant):
             raise RuntimeError('The enrolled certificate did not authenticate to its owning Core')
 
+    def tls_for_core(self, ca):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.load_verify_locations(cadata=ca)
+        context.load_cert_chain(self.identity / 'certificate.pem', self.identity / 'private-key.pem')
+        return context
+
     def cli(self, *args):
         result = subprocess.run([self.binary, '--no-input', *args], env=self.environment,
                                 cwd=self.checkout, capture_output=True, timeout=120)
         if result.returncode:
-            raise RuntimeError(f'Workstation command {args[0]} failed with exit {result.returncode}')
+            raise WorkstationCommandError(args[0], result)
         return result.stdout
 
-    def request(self, method, path, input_body=None, idempotency_key=None, lose_receipt=False):
+    def request(self, method, path, input_body=None, idempotency_key=None, lose_receipt=False,
+                after_admission=None, timeout=120):
         connection = http.client.HTTPSConnection(self.origin.hostname, self.origin.port,
-                                                 context=self.tls, timeout=120)
+                                                 context=self.tls, timeout=timeout)
         headers = {'Accept': 'application/json'}
         body = None
         if input_body is not None:
@@ -126,8 +150,10 @@ class Workstation:
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
+            if after_admission is not None and response.status == 202:
+                after_admission()
             if lose_receipt and response.status == 202:
-                return response.status, None
+                return response.status, response.getheader('Location')
             payload = response.read(1024 * 1024 + 1)
             if len(payload) > 1024 * 1024:
                 raise RuntimeError('Core response exceeded the fixture limit')
@@ -135,15 +161,18 @@ class Workstation:
         finally:
             connection.close()
 
-    def execute(self, operation, application, environment, arguments, request_key, lose_receipt=False):
+    def execute(self, operation, application, environment, arguments, request_key, lose_receipt=False,
+                after_admission=None):
         context = {'application': application, 'environment': environment, 'target': self.target}
         request = {'operation_id': operation, 'context': context, 'input': arguments}
         status, execution = self.request('POST', '/api/v1/machine/executions', request, request_key,
-                                         lose_receipt=lose_receipt)
+                                         lose_receipt=lose_receipt, after_admission=after_admission)
         if status != 202:
             raise RuntimeError(f'Core refused {operation} admission with HTTP {status}')
         if lose_receipt:
-            return None
+            if not execution or not execution.startswith('/api/v1/machine/executions/'):
+                raise RuntimeError('Core did not provide an execution location')
+            return execution
         execution_id = execution['execution_id']
         deadline = time.monotonic() + 120
         while execution['state'] in ('pending', 'running'):

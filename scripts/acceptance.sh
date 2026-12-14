@@ -75,10 +75,22 @@ cleanup() {
   cd "$DEMO_ROOT"
   printf '[acceptance] cleanup: begin (exit=%s)\n' "$status" >&2
   state_root="${BASEHARBOR_STATE_DIR:-${XDG_DATA_HOME:-}/baseharbor}"
+  installation_removed=0
+  if [ "${last_executed_gate:-}" = "full-destroy" ]; then
+    installation_removed=1
+  elif [ "${last_executed_gate:-}" = "team-authority" ]; then
+    receipt="$BASEHARBOR_DEMO_FIXTURE/team-authority-cleanup.json"
+    if [ -f "$receipt" ] && [ ! -L "$receipt" ] && jq -e --arg target "$BASEHARBOR_TARGET" '
+      (type == "array") and length == 2 and all(.[]; .target == $target and (.execution_id | type == "string" and length > 0))
+      and ([.[].installation_id] | unique | length) == 2
+    ' "$receipt" >/dev/null; then
+      installation_removed=1
+    fi
+  fi
   skip_full_destroy_cleanup=0
   if [ "$status" -eq 0 ] \
-    && [ "${last_gate_activity:-}" = "full-destroy" ] \
-    && [ "${last_executed_gate:-}" = "full-destroy" ] \
+    && [ "${last_gate_activity:-}" = "${last_executed_gate:-}" ] \
+    && [ "$installation_removed" -eq 1 ] \
     && [ "${last_executed_gate_status:-}" = "PASS" ] \
     && [ "${gate_failure_seen:-0}" -eq 0 ] \
     && [ -n "${XDG_CONFIG_HOME:-}" ] \
@@ -105,7 +117,7 @@ cleanup() {
   cleanup_result=success
   cleanup_exit=0
   if [ "$skip_full_destroy_cleanup" -eq 1 ]; then
-    printf '[acceptance] cleanup: skip owner preparation and duplicate registered destroy after verified full-destroy\n' >&2
+    printf '[acceptance] cleanup: skip duplicate teardown after verified installation removal\n' >&2
   else
     printf '[acceptance] cleanup: destroy registered BaseHarbor state\n' >&2
     # Installation teardown includes provider handoffs and ordered native stops.
