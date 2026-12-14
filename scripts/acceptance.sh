@@ -208,7 +208,10 @@ cleanup() {
   cleanup_result=success
   cleanup_exit=0
   if [ "$skip_full_destroy_cleanup" -eq 1 ]; then
-    printf '[acceptance] cleanup: skip duplicate teardown after verified installation removal\n' >&2
+    case "$last_executed_gate" in
+      full-destroy) printf '[acceptance] cleanup: skip owner preparation and duplicate registered destroy after verified full-destroy\n' >&2 ;;
+      team-authority) printf '[acceptance] cleanup: skip duplicate teardown after verified Team fixture removal\n' >&2 ;;
+    esac
   else
     printf '[acceptance] cleanup: destroy registered BaseHarbor state\n' >&2
     # Installation teardown includes provider handoffs and ordered native stops.
