@@ -298,38 +298,46 @@ def destroy_core(device, fixture):
     state = Path(os.environ.get('BASEHARBOR_STATE_DIR') or (Path(os.environ['XDG_DATA_HOME']) / 'baseharbor'))
     if fixture != Path(os.environ['BASEHARBOR_DEMO_FIXTURE']):
         state = fixture / 'state'
-    containers = {entry['name'] for entry in report['resources'] if entry['kind'] == 'container'}
-    if not containers or not state.is_relative_to(fixture.resolve(strict=True)):
+    native_names = {
+        kind: {entry['name'] for entry in report['resources'] if entry['kind'] == kind}
+        for kind in ('container', 'network', 'volume')
+    }
+    if (not native_names['container'] or not state.is_relative_to(fixture.resolve(strict=True))
+            or not state.is_dir() or state.is_symlink() or not preview.get('execution_id')):
         raise RuntimeError('Fixture teardown lacks scoped state or native container identities')
     request['input'] = {'approval': True, 'provider_change_consent': consent}
-    request.pop('wait_for_terminal')
-    status, receipt = device.request('POST', '/api/v1/machine/executions', request, 'team-cleanup-complete')
-    if status != 202 or not receipt.get('execution_id') or receipt['operation_id'] != 'installation.destroy':
-        raise RuntimeError(f'Fixture teardown admission returned HTTP {status}')
-    # Teardown removes the management TLS files and execution store. An
-    # admitted request plus disappearance of its verified owned state is the
-    # completion proof when the terminal receipt can no longer be fetched.
-    location = '/api/v1/machine/executions/' + receipt['execution_id']
+    try:
+        status, terminal = device.request('POST', '/api/v1/machine/executions', request,
+                                          'team-cleanup-complete', timeout=480)
+    except (ConnectionResetError, ssl.SSLError, http.client.RemoteDisconnected):
+        # The authenticated terminal route may dismantle its own transport.
+        # Verify the exact preflight state and native inventory independently.
+        proof = 'verified-native-removal-after-disconnect'
+    else:
+        if status != 200 or terminal['operation_id'] != 'installation.destroy':
+            raise RuntimeError(f'Fixture teardown returned HTTP {status}')
+        removed = checked(terminal, 'fixture teardown')
+        if not removed['all'] or removed['preview'] or not removed['destroyed']:
+            raise RuntimeError('Fixture teardown returned an inconsistent terminal response')
+        proof = 'terminal-response-and-native-removal'
     runtime = os.environ['BASEHARBOR_TEST_RUNTIME']
-    native_environment = {key: value for key, value in os.environ.items()
-                          if key not in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME')}
-    deadline = time.monotonic() + 480
-    while time.monotonic() < deadline:
-        if not (state.exists() or state.is_symlink()):
-            live = subprocess.check_output([runtime, 'container', 'ls', '-a', '--format', '{{.Names}}'],
-                                           text=True, env=native_environment, timeout=30)
-            if containers.isdisjoint(live.splitlines()):
-                return {'installation_id': device.installation, 'target': device.target,
-                        'execution_id': receipt['execution_id']}
-        try:
-            code, execution = device.request('GET', location, timeout=5)
-        except (ConnectionError, ssl.SSLError, TimeoutError, http.client.RemoteDisconnected):
-            pass
-        else:
-            if code == 200 and execution['state'] in ('failed', 'cancelled'):
-                checked(execution, 'fixture teardown')
-        time.sleep(1)
-    raise RuntimeError('The admitted teardown did not remove the scoped fixture state and native containers')
+    native_environment = dict(os.environ)
+    if runtime == 'podman':
+        for key in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME'):
+            native_environment.pop(key, None)
+    if state.exists() or state.is_symlink():
+        raise RuntimeError('The fixture Core state remained after teardown')
+    for kind, names in native_names.items():
+        if not names:
+            continue
+        arguments = ['--all'] if kind == 'container' else []
+        pattern = '{{.Names}}' if kind == 'container' else '{{.Name}}'
+        live = subprocess.check_output([runtime, kind, 'ls', *arguments, '--format', pattern],
+                                       text=True, env=native_environment, timeout=30)
+        if not names.isdisjoint(live.splitlines()):
+            raise RuntimeError(f'Fixture teardown left verified native {kind} resources')
+    return {'installation_id': device.installation, 'target': device.target,
+            'preview_execution_id': preview['execution_id'], 'verification': proof}
 
 
 def remove_owned_management(target):
@@ -413,11 +421,16 @@ def main():
     root = Path(tempfile.mkdtemp(prefix='team-clients-', dir=fixture))
     first, peer = enroll(binary, root, target)
     app_id, deployment, revision, tight_memory = first_deployment(first, peer)
+    print('Independent workstations observed one Core application and applied revision.')
     arguments = prepare_mutation(first, peer, app_id, revision, tight_memory)
     revision = race_deployment(first, peer, deployment, app_id, revision, arguments)
+    print('Core rejected stale consent and serialized concurrent mutations.')
     revision = response_loss_and_replay(first, peer, app_id, revision, target, tight_memory)
+    print('Replay after management restart recovered the same execution and revision.')
     secret_privacy_and_revocation(binary, root / 'core', first, peer, app_id, revision)
+    print('The private key stayed on Core and revocation preserved the peer’s access.')
     receipts = verify_foreign_alias(binary, root, target, peer, app_id)
+    print('The equal-alias installation denied the foreign identity and application.')
     path = fixture / 'team-authority-cleanup.json'
     with path.open('x') as output:
         json.dump(receipts, output)

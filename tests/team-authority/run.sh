@@ -6,4 +6,4 @@ if [[ "${DEMO_ATOMIC_GATE:-}" != 1 || "${BASEHARBOR_TARGET:-}" != "atomic-${BASE
   exit 2
 fi
 bash "$DEMO_ROOT/tests/core-bootstrap.sh"
-python3 "$DEMO_ROOT/tests/team-authority/scenario.py"
+python3 -u "$DEMO_ROOT/tests/team-authority/scenario.py"

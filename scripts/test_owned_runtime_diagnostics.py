@@ -566,7 +566,7 @@ os.execv(sys.executable,[sys.executable,*args])
                 gate_failure_seen=0):
         self.save()
         source = (ROOT / 'scripts/acceptance.sh').read_text()
-        function_and_traps = source.split('cleanup() {\n', 1)[1].split('\ndeclare -A selected=', 1)[0]
+        function_and_traps = source.split('cleanup() {\n', 1)[1].split('\nrecord_group() {', 1)[0]
         action = 'kill -' + signal + ' $$' if signal else 'exit ' + str(initial_status)
         tracked = '\n'.join((
             'last_gate_activity=' + shlex.quote(last_gate_activity),

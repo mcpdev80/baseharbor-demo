@@ -169,8 +169,11 @@ cleanup() {
   elif [ "${last_executed_gate:-}" = "team-authority" ]; then
     receipt="$BASEHARBOR_DEMO_FIXTURE/team-authority-cleanup.json"
     if [ -f "$receipt" ] && [ ! -L "$receipt" ] && jq -e --arg target "$BASEHARBOR_TARGET" '
-      (type == "array") and length == 2 and all(.[]; .target == $target and (.execution_id | type == "string" and length > 0))
-      and ([.[].installation_id] | unique | length) == 2
+      (type == "array") and length == 2 and all(.[];
+        .target == $target and (.installation_id | type == "string" and length > 0) and
+        (.preview_execution_id | type == "string" and length > 0) and
+        (.verification == "verified-native-removal-after-disconnect" or .verification == "terminal-response-and-native-removal")
+      ) and ([.[].installation_id] | unique | length) == 2
     ' "$receipt" >/dev/null; then
       installation_removed=1
     fi
