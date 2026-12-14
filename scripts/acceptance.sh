@@ -323,8 +323,11 @@ for gate in "${ordered_gates[@]}"; do
   fi
 
   printf '\n>>> demo-%s\n' "$gate"
-  if [ "${DEMO_ATOMIC_GATE:-0}" = "1" ] && [ "$gate" != "guided" ] && [ "$gate" != "config-matrix" ] && [ "$gate" != "init" ] && [ "$gate" != "mcp" ] && [ "$gate" != "agent" ]; then
-    bash "$DEMO_ROOT/tests/atomic-bootstrap.sh" "$gate"
+  if [ "${DEMO_ATOMIC_GATE:-0}" = "1" ]; then
+    case "$gate" in
+      guided|config-matrix|init|mcp|agent|team-authority) ;;
+      *) bash "$DEMO_ROOT/tests/atomic-bootstrap.sh" "$gate" ;;
+    esac
   fi
   export DEMO_FAILURE_RECORD="$ARTIFACT_DIR/failure-${gate}.txt"
   rm -f "$DEMO_FAILURE_RECORD"
