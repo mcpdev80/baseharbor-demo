@@ -39,6 +39,7 @@ jobs:
           git diff --name-only --no-renames -z "$base" "$DEMO_HEAD_SHA" > "$changed"
           declare -A selected=()
           guided=false
+          mcp=false
           owned_runtime_tests=false
           unresolved=()
           while IFS= read -r -d '' path; do
@@ -49,6 +50,7 @@ jobs:
               scripts/test_owned_runtime_diagnostics.py) owned_runtime_tests=true ;;
               tests/connectivity/run.sh) selected[connectivity]=1 ;;
               tests/full-destroy/run.sh) selected[full-destroy]=1 ;;
+              tests/mcp/*) mcp=true ;;
               tests/policy/operator-test-certificate.sh|tests/policy/run.sh|tests/policy/README.md|tests/policy/seed-operator-auth.py) selected[policy]=1 ;;
               tests/reconciliation/run.sh) selected[reconciliation]=1 ;;
               tests/guided/drive.py|tests/guided/test_consent_capture.py|tests/test_fixture_consent.py) guided=true ;;
@@ -67,8 +69,8 @@ jobs:
               gates+=("$gate")
             fi
           done
-          printf 'guided=%s\nowned_runtime_tests=%s\ngates=%s\n' "$guided" "$owned_runtime_tests" "${gates[*]}" >> "$GITHUB_OUTPUT"
-          if [[ "$guided" == false && "$owned_runtime_tests" == false && ${#gates[@]} == 0 ]]; then
+          printf 'guided=%s\nmcp=%s\nowned_runtime_tests=%s\ngates=%s\n' "$guided" "$mcp" "$owned_runtime_tests" "${gates[*]}" >> "$GITHUB_OUTPUT"
+          if [[ "$guided" == false && "$mcp" == false && "$owned_runtime_tests" == false && ${#gates[@]} == 0 ]]; then
             echo "No affected Demo check for this exact documentation-only diff."
           fi
       - name: Run existing guided consent regressions at the exact Demo PR head
@@ -92,7 +94,7 @@ jobs:
         shell: bash
         run: python3 -m unittest discover -s scripts -p test_owned_runtime_diagnostics.py -v
       - name: Validate pinned Core revision
-        if: steps.scope.outputs.gates != ''
+        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true'
         id: core
         shell: bash
         run: |
@@ -101,7 +103,7 @@ jobs:
           [[ "$candidate" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$candidate" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.scope.outputs.gates != ''
+        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true'
         with:
           repository: mcpdev80/baseharbor
           ref: ${{ steps.core.outputs.sha }}
@@ -112,7 +114,7 @@ jobs:
         shell: bash
         run: bash .core-runtime-tools/scripts/ci-core-rootless-runtime.sh
       - uses: actions/setup-go@v7
-        if: steps.scope.outputs.gates != ''
+        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true'
         with:
           go-version-file: .core-runtime-tools/go.mod
           cache: false
@@ -120,6 +122,42 @@ jobs:
         if: steps.scope.outputs.gates != ''
         shell: bash
         run: bash .core-runtime-tools/scripts/ci-install-oras.sh
+      - name: Prepare the pinned candidate for runtime gates
+        if: steps.scope.outputs.gates != ''
+        shell: bash
+        env:
+          BASEHARBOR_SOURCE_REF: ${{ steps.core.outputs.sha }}
+          BASEHARBOR_SOURCE_DIR: ${{ runner.temp }}/demo-config-matrix-core
+          BASEHARBOR_INSTALL_DIR: ${{ runner.temp }}/demo-config-matrix-candidate
+          BASEHARBOR_RUNTIME_IMAGE: localhost/baseharbor-runtime:demo-pr-candidate
+        run: |
+          set -euo pipefail
+          test "$(git -C .core-runtime-tools rev-parse HEAD)" = "$BASEHARBOR_SOURCE_REF"
+          bash scripts/install-baseharbor.sh
+          test "$(git -C "$BASEHARBOR_SOURCE_DIR" rev-parse HEAD)" = "$BASEHARBOR_SOURCE_REF"
+          bash .core-runtime-tools/scripts/ci-local-oci-registry.sh publish \
+            "$BASEHARBOR_RUNTIME_IMAGE" localhost:5000/baseharbor-runtime:demo-pr
+          printf 'BASEHARBOR_PREBUILT_BINARY=%s/baha\n' "$BASEHARBOR_INSTALL_DIR" >> "$GITHUB_ENV"
+          printf 'BASEHARBOR_SOURCE_REF=%s\n' "$BASEHARBOR_SOURCE_REF" >> "$GITHUB_ENV"
+      - name: Run the static MCP contract against pinned Core
+        if: steps.scope.outputs.mcp == 'true'
+        shell: bash
+        env:
+          BASEHARBOR_TEST_RUNTIME: static
+          GATE: mcp
+          ARTIFACT_DIR: ${{ runner.temp }}/demo-mcp-artifacts
+          BAHA: ${{ runner.temp }}/demo-mcp-baha
+          CORE_SHA: ${{ steps.core.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C .core-runtime-tools rev-parse HEAD)" = "$CORE_SHA"
+          if [[ -n "${BASEHARBOR_PREBUILT_BINARY:-}" ]]; then
+            export BAHA="$BASEHARBOR_PREBUILT_BINARY"
+          else
+            (cd .core-runtime-tools && go build -trimpath -o "$BAHA" ./cmd/baha)
+          fi
+          export DEMO_ROOT="$GITHUB_WORKSPACE"
+          bash tests/mcp/run.sh
       - name: Run existing selected acceptance gates at the exact Demo PR head
         if: steps.scope.outputs.gates != ''
         shell: bash
@@ -127,7 +165,6 @@ jobs:
           DEMO_GATES: ${{ steps.scope.outputs.gates }}
           ARTIFACT_DIR: ${{ runner.temp }}/demo-config-matrix-artifacts
           BASEHARBOR_INSTALL_DIR: ${{ runner.temp }}/demo-config-matrix-bin
-          BASEHARBOR_SOURCE_DIR: ${{ runner.temp }}/demo-config-matrix-core
         run: |
           set -euo pipefail
           read -r -a gates <<< "$DEMO_GATES"
@@ -136,5 +173,12 @@ jobs:
             gate_artifacts="$ARTIFACT_DIR/$gate"
             mkdir -p "$gate_artifacts"
             printf '\nRunning demo-%s in its own acceptance fixture. Artifacts: %s\n' "$gate" "$gate_artifacts"
-            ARTIFACT_DIR="$gate_artifacts" bash scripts/acceptance.sh "$gate"
+            ARTIFACT_DIR="$gate_artifacts" \
+              GATE="$gate" BASEHARBOR_DEMO_OPERATOR_GATE="$gate" \
+              BASEHARBOR_TARGET="atomic-$BASEHARBOR_TEST_RUNTIME-$gate" \
+              bash scripts/acceptance.sh "$gate"
           done
+      - name: Clean up the candidate OCI registry
+        if: always() && steps.scope.outputs.gates != ''
+        shell: bash
+        run: bash .core-runtime-tools/scripts/ci-local-oci-registry.sh cleanup
