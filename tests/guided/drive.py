@@ -57,7 +57,7 @@ def binary_supports_confirm_candidate(argv):
     try:
         probe_dir = tempfile.mkdtemp(prefix="confirm-candidate-probe-")
         proc = subprocess.run(
-            [*argv, "up", "--confirm-candidate"],
+            [*argv, "--confirm-candidate"],
             cwd=probe_dir,
             capture_output=True,
             text=True,
@@ -527,7 +527,7 @@ up_rules = [
     Rule(r"READY\s+application and requested infrastructure verified\s*$", "", repeat=False, optional=False),
 ]
 
-def run_guided_consent_flow(argv, rules):
+def run_guided_consent_flow(binary, rules):
     """Drive the real production guided candidate-consent flow.
 
     This is the single production decision path: the first ``up`` run in capture
@@ -540,8 +540,8 @@ def run_guided_consent_flow(argv, rules):
 
     The test imports this module and calls THIS function with fake cores so the
     four counter-probes and both success paths are measured against the production
-    path itself, not against a test-local copy of ``up_rules``. ``argv`` is the
-    process argument vector (e.g. ``[BAHA, "--verbose", "app", "up"]``); ``rules`` is the
+    path itself, not against a test-local copy of ``up_rules``. ``binary`` is the
+    path to the candidate executable. ``rules`` is the
     production set ``drive.up_rules`` (imported, not copied).
 
     Returns a dict with the terminal outcome keys used by the test:
@@ -554,7 +554,7 @@ def run_guided_consent_flow(argv, rules):
         a foreign error never reaches a second run is enforced by this path.
     Raises RuntimeError on a fail-closed abort.
     """
-    argv = list(argv)
+    argv = [binary, "--verbose", "app", "up"]
     # Rule objects are stateful within one PTY session. This flow performs two
     # separate `up` processes when candidate consent is required, so each
     # process must be allowed to answer its own prompts independently.
@@ -562,7 +562,7 @@ def run_guided_consent_flow(argv, rules):
         rule.used = 0
     first_rc, first_buffer = run_tty(
         "guided-up",
-        [*argv[:1], "--verbose", "up"],
+        argv,
         rules,
         timeout=600,
         no_output_timeout=120,
@@ -638,7 +638,7 @@ def run_guided_consent_flow(argv, rules):
         # submission; a supported binary reaches READY here.
         for rule in rules:
             rule.used = 0
-        second_argv = [*argv[:1], "--verbose", "up", "--confirm-candidate", confirm_hash]
+        second_argv = [*argv, "--confirm-candidate", confirm_hash]
         second_rc = run_tty(
             "guided-up-consented",
             second_argv,
@@ -669,7 +669,7 @@ if __name__ == "__main__":
     print("[phase] guided init: interactive capability selection", flush=True)
     run_tty("guided-init", [BAHA, "app", "setup", "init"], init_rules, no_output_timeout=120)
 
-    result = run_guided_consent_flow([BAHA], up_rules)
+    result = run_guided_consent_flow(BAHA, up_rules)
     if result["outcome"] == "abort":
         reason = (
             f"hash={result.get('consent_hash_captured', False)}, "

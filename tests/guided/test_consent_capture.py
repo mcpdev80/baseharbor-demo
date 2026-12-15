@@ -60,6 +60,9 @@ def write_fake_core(lines, exit_code, delay=0.6, final_delay=None):
     lines_repr = ", ".join(repr(line) for line in lines)
     with os.fdopen(fd, "w") as fh:
         fh.write("#!/usr/bin/env python3\nimport sys, time, os\n")
+        fh.write('if sys.argv[1:4] != ["--verbose", "app", "up"]:\n')
+        fh.write('    sys.stderr.write("Error: unexpected guided command path\\n")\n')
+        fh.write('    sys.exit(2)\n')
         # The production feature probe invokes ``up --confirm-candidate`` with
         # no digest. A supported Core rejects this parse-only call with its
         # specific missing-DIGEST message, before any mutation. Simulate that
@@ -115,7 +118,7 @@ def run_capture(name, core_path, rules, exit_code, timeout=30):
     """
     os.environ["ARTIFACT_DIR"] = tempfile.mkdtemp(prefix="consent-harness-")
     return drive.run_tty(
-        name, [core_path, "payload"], rules,
+        name, [core_path, "--verbose", "app", "up"], rules,
         timeout=timeout, no_output_timeout=10, capture=True,
     )
 
@@ -129,7 +132,7 @@ def flow_first(core_path, exit_code, timeout=30):
     non-zero exit with incomplete non-optional coverage).
     """
     return drive.run_guided_consent_flow(
-        [core_path], drive.up_rules,
+        core_path, drive.up_rules,
     )
 
 
@@ -142,7 +145,7 @@ def flow_abort_then_second(core_path, exit_code, timeout=30):
     RuntimeError on a fail-closed abort.
     """
     result = drive.run_guided_consent_flow(
-        [core_path], drive.up_rules,
+        core_path, drive.up_rules,
     )
     return result
 
@@ -155,7 +158,7 @@ def flow_ready(core_path, exit_code, timeout=30):
     Raises RuntimeError on a fail-closed abort.
     """
     return drive.run_guided_consent_flow(
-        [core_path], drive.up_rules,
+        core_path, drive.up_rules,
     )
 
 

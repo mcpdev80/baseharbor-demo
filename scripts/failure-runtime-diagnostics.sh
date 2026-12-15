@@ -118,7 +118,7 @@ def owned_resources():
     # mutate the runtime. The Core non-mutating preview is the snapshot; the
     # native verification below re-reads the same set against this snapshot so
     # the Quadlet daemon cannot tear it down between preview and verify.
-    preview = run([os.environ['BAHA'], 'destroy', '--all', '--json'])
+    preview = run([os.environ['BAHA'], 'platform', 'destroy', '--json'])
     if preview.returncode:
         retain('owner-preview-error.txt', preview.stderr)
         raise ValueError('canonical read-only runtime owner preview failed')
