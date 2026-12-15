@@ -161,7 +161,7 @@ pass "Companion Adoption" "second ordinary Compose app adopted through baha app 
 
 if [ -n "${CI:-}" ]; then
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
-    (cd "$DEMO_ROOT" && operator_test_idp_login dev --candidate-editor-fixture --init-tenant)
+    (cd "$DEMO_ROOT" && operator_test_idp_login dev --candidate-editor-fixture)
   else
     (cd "$DEMO_ROOT" && operator_test_idp_login dev)
   fi

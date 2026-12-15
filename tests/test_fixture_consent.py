@@ -23,7 +23,8 @@ class ConsentTests(unittest.TestCase):
         copier = tests / "backup-restore" / "copy_stream.py"
         runner = (tests / "backup-restore" / "run.sh").read_text()
         self.assertIn('python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py"', runner)
-        self.assertNotIn('run_consented "$BAHA" --verbose up --yes 2>&1 | tee ', runner)
+        self.assertIn('run_consented "$BAHA" --verbose app up --yes 2>&1', runner)
+        self.assertNotIn('run_consented "$BAHA" --verbose app up --yes 2>&1 | tee ', runner)
         payload = b"runtime output\x00\xff\r\n"
         with tempfile.TemporaryDirectory() as temporary:
             artifact = Path(temporary) / "capture.bin"

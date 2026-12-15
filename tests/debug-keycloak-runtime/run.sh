@@ -51,7 +51,7 @@ EOF
 (
   cd "$DEMO_ROOT"
   "$BAHA" app setup init --tls local --yes >"$ARTIFACT_DIR/init.txt" 2>&1
-  timeout 300s "$BAHA" --verbose up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
+  timeout 300s "$BAHA" --verbose app up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
   timeout 120s "$BAHA" app status --verbose >"$ARTIFACT_DIR/status.txt" 2>&1
 )
 

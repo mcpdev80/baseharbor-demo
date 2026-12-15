@@ -106,7 +106,7 @@ EOF
   python3 "$DEMO_ROOT/tests/native-default-topology.py" \
     --snapshot-keycloak-baseline \
     --output "$ARTIFACT_DIR/recovery-keycloak-baseline.json"
-  run_consented "$BAHA" --verbose up --yes 2>&1 \
+  run_consented "$BAHA" --verbose app up --yes 2>&1 \
     | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/recovery-apply.txt"
 )
 
@@ -199,6 +199,11 @@ PY
   python3 "$DEMO_ROOT/tests/native-default-topology.py" --profile recovery \
     --compare-keycloak-baseline "$ARTIFACT_DIR/recovery-keycloak-baseline.json" \
     --output "$ARTIFACT_DIR/native-topology-immediate-restore.json"
+  if [ -n "${CI:-}" ]; then
+    source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
+    trap operator_test_idp_cleanup EXIT
+    operator_test_idp_setup dev
+  fi
   "$BAHA" app doctor > "$ARTIFACT_DIR/restore-doctor.txt"
   "$BAHA" app evidence -o json > "$ARTIFACT_DIR/recovery-evidence-after-restore.json"
 

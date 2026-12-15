@@ -51,7 +51,7 @@ source "$DEMO_ROOT/tests/lib.sh"
 (
   cd "$DEMO_ROOT"
   "$BAHA" app setup init --tls local --yes >"$ARTIFACT_DIR/init.txt" 2>&1
-  timeout 240s "$BAHA" --verbose up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
+  timeout 240s "$BAHA" --verbose app up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
   timeout 120s "$BAHA" app up >"$ARTIFACT_DIR/noop.txt" 2>&1
 )
 

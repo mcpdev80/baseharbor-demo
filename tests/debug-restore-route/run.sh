@@ -30,7 +30,7 @@ rm -rf "$DEMO_ROOT/.baseharbor" "$DEMO_ROOT/baseharbor.yaml" "$DEMO_ROOT/basehar
   cd "$DEMO_ROOT"
   "$BAHA" app setup init demo --environment dev --workload-source compose:tests/debug-restore-route/compose.yaml --workload-component debug-app
   "$BAHA" app setup init --tls local --yes
-  timeout 180s "$BAHA" --verbose up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
+  timeout 180s "$BAHA" --verbose app up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
 )
 
 gateway_ca="$XDG_DATA_HOME/baseharbor/targets/$BASEHARBOR_TARGET/developer-access/dev/gateway/runtime/ca.pem"

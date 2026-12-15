@@ -44,7 +44,7 @@ runtime:
 EOF
   "$BAHA" app setup init --tls local --yes
   set +e
-  timeout 300s "$BAHA" --verbose up --yes >"$ARTIFACT_DIR/first-up.txt" 2>&1
+  timeout 300s "$BAHA" --verbose app up --yes >"$ARTIFACT_DIR/first-up.txt" 2>&1
   set -e
   printf '%s' 'acceptance-secret-value' | "$BAHA" app data secrets set APP_SECRET --stdin
   timeout 300s "$BAHA" --verbose app apply >"$ARTIFACT_DIR/apply.txt" 2>&1

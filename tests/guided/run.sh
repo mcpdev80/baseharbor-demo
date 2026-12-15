@@ -98,6 +98,12 @@ if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
   grep -q 'uploads' "$DEMO_ROOT/baseharbor.yaml"
 fi
 
+if [ -n "${CI:-}" ]; then
+  source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
+  trap operator_test_idp_cleanup EXIT
+  operator_test_idp_setup dev
+fi
+
 (
   cd "$DEMO_ROOT"
   echo "[phase] guided status: collect application readiness"

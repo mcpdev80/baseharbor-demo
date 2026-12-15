@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Provision a disposable Keycloak issuer and authenticate a CI test operator
 # with a CA-signed client certificate over OIDC Authorization Code + PKCE.
-# Policy, connectivity, reconciliation, and full-destroy gates use this fixture.
+# Acceptance gates that need an authenticated operator use this fixture.
 set -euo pipefail
 
 operator_test_idp_setup() {
@@ -160,8 +160,9 @@ operator_test_idp_login() {
     echo "CI test-certificate login context is incomplete." >&2
     return 2
   fi
-  if [ "$candidate_editor_bootstrap" -eq 1 ] && [ -n "${BASEHARBOR_SOURCE_REF:-}" ] && [[ " $* " == *" --init-tenant "* ]]; then
-    env -u DEMO_ATOMIC_GATE -u BASEHARBOR_DEMO_OPERATOR_GATE "$BAHA" access login -e "$operator_environment" --no-browser "$@" >"$dir/login.log" 2>&1 &
+  if [ "$candidate_editor_bootstrap" -eq 1 ]; then
+    test -n "${BASEHARBOR_SOURCE_REF:-}" || return 2
+    env -u DEMO_ATOMIC_GATE -u BASEHARBOR_DEMO_OPERATOR_GATE "$BAHA" access tenant init -e "$operator_environment" --no-browser "$@" >"$dir/login.log" 2>&1 &
   else
     "$BAHA" access login -e "$operator_environment" --no-browser "$@" >"$dir/login.log" 2>&1 &
   fi
