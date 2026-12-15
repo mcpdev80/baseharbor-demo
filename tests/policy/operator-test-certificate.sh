@@ -4,6 +4,17 @@
 # Acceptance gates that need an authenticated operator use this fixture.
 set -euo pipefail
 
+operator_test_idp_runtime() {
+  local runtime="$1"
+  shift
+  if [ "$runtime" = podman ]; then
+    # Keep Podman's native storage outside the application's private fixture.
+    env -u XDG_CONFIG_HOME -u XDG_DATA_HOME "$runtime" "$@"
+  else
+    "$runtime" "$@"
+  fi
+}
+
 operator_test_idp_setup() {
   local operator_environment="${1:-dev}"
   local claim_profile="${2:-}" defer_login=0
@@ -65,7 +76,7 @@ operator_test_idp_setup() {
   chmod 0644 "$dir/server.key"
   chmod 0644 "$dir/server.pem"
 
-  "$operator_runtime" run --detach --cidfile "$cidfile" --name "$name" \
+  operator_test_idp_runtime "$operator_runtime" run --detach --cidfile "$cidfile" --name "$name" \
     --label io.baseharbor.test-fixture=baseharbor-operator-idp \
     --label "io.baseharbor.test-fixture-id=$fixture_id" \
     --publish "127.0.0.1:${port}:8443" \
@@ -95,7 +106,7 @@ operator_test_idp_setup() {
     if curl --silent --fail --cacert "$dir/ca.pem" "https://localhost:${port}/realms/master/.well-known/openid-configuration" >/dev/null 2>&1; then ready=1; break; fi
     sleep 2
   done
-  [ "$ready" = 1 ] || { echo "CI test Keycloak did not become ready." >&2; "$operator_runtime" logs "$name" >&2 || true; return 1; }
+  [ "$ready" = 1 ] || { echo "CI test Keycloak did not become ready." >&2; operator_test_idp_runtime "$operator_runtime" logs "$name" >&2 || true; return 1; }
   token="$(curl --silent --show-error --cacert "$dir/ca.pem" --data-urlencode grant_type=password --data-urlencode client_id=admin-cli --data-urlencode username=admin --data-urlencode "password=$password" "https://localhost:${port}/realms/master/protocol/openid-connect/token" | jq -er .access_token)"
   curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"realm":"demo-operator-test","enabled":true,"registrationAllowed":false}' "$base" >/dev/null
   curl --silent --show-error --cacert "$dir/ca.pem" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data '{"username":"ci-test-operator","email":"ci-test-operator@example.invalid","firstName":"CI","lastName":"Operator","enabled":true,"emailVerified":true}' "$base/demo-operator-test/users" >/dev/null
@@ -193,7 +204,7 @@ operator_test_idp_owned_container_id() {
   local runtime="${OPERATOR_TEST_IDP_RUNTIME:-${BASEHARBOR_TEST_RUNTIME:-docker}}"
   local record observed_id fixture_label fixture_id
   [ -n "${OPERATOR_TEST_IDP_FIXTURE_ID:-}" ] || return 2
-  record="$("$runtime" container inspect --format '{{.Id}}|{{ index .Config.Labels "io.baseharbor.test-fixture" }}|{{ index .Config.Labels "io.baseharbor.test-fixture-id" }}' "$reference")" || return 1
+  record="$(operator_test_idp_runtime "$runtime" container inspect --format '{{.Id}}|{{ index .Config.Labels "io.baseharbor.test-fixture" }}|{{ index .Config.Labels "io.baseharbor.test-fixture-id" }}' "$reference")" || return 1
   IFS='|' read -r observed_id fixture_label fixture_id <<< "$record"
   [[ "$observed_id" =~ ^[0-9a-f]{64}$ ]] \
     && [ "$fixture_label" = "baseharbor-operator-idp" ] \
@@ -222,7 +233,7 @@ operator_test_idp_cleanup() {
       fi
 
       if [ "$cleanup_status" -eq 0 ]; then
-        inventory="$("$runtime" container ls -a --no-trunc --format '{{.ID}}|{{.Names}}' 2>&1)"
+        inventory="$(operator_test_idp_runtime "$runtime" container ls -a --no-trunc --format '{{.ID}}|{{.Names}}' 2>&1)"
         observed_status=$?
       else
         observed_status=1
@@ -264,11 +275,11 @@ operator_test_idp_cleanup() {
         fi
 
         if [ -n "$owner_id" ] && [ "$cleanup_status" -eq 0 ]; then
-          if ! "$runtime" container rm --force "$owner_id" >/dev/null 2>&1; then
+          if ! operator_test_idp_runtime "$runtime" container rm --force "$owner_id" >/dev/null 2>&1; then
             echo "IDP cleanup failed: could not remove the verified fixture container by full ID." >&2
             cleanup_status=1
           fi
-          inventory="$("$runtime" container ls -a --no-trunc --format '{{.ID}}|{{.Names}}' 2>&1)"
+          inventory="$(operator_test_idp_runtime "$runtime" container ls -a --no-trunc --format '{{.ID}}|{{.Names}}' 2>&1)"
           observed_status=$?
           if [ "$observed_status" -ne 0 ]; then
             echo "IDP cleanup failed: post-removal container listing failed; absence is unverified." >&2

@@ -70,12 +70,12 @@ class ConsentTests(unittest.TestCase):
         self.assertIn("operator_test_idp_setup", runner)
         self.assertIn("operator_test_idp_cleanup", runner)
         self.assertIn('local operator_runtime="${BASEHARBOR_TEST_RUNTIME:-docker}"', test_idp)
-        self.assertIn('"$operator_runtime" run --detach --cidfile "$cidfile" --name "$name"', test_idp)
+        self.assertIn('operator_test_idp_runtime "$operator_runtime" run --detach --cidfile "$cidfile" --name "$name"', test_idp)
         self.assertIn('--label io.baseharbor.test-fixture=baseharbor-operator-idp', test_idp)
         self.assertIn('--label "io.baseharbor.test-fixture-id=$fixture_id"', test_idp)
-        self.assertIn('"$operator_runtime" logs "$name"', test_idp)
+        self.assertIn('operator_test_idp_runtime "$operator_runtime" logs "$name"', test_idp)
         self.assertNotIn('docker run --detach', test_idp)
-        self.assertIn('"$runtime" container rm --force "$owner_id"', test_idp)
+        self.assertIn('operator_test_idp_runtime "$runtime" container rm --force "$owner_id"', test_idp)
         self.assertIn('same-name container has no matching fixture ownership label; leaving it untouched', test_idp)
         self.assertIn('local operator_environment="${1:-dev}"', test_idp)
         self.assertIn('tests/policy/seed-operator-auth.py', test_idp)
@@ -554,7 +554,13 @@ class ConsentTests(unittest.TestCase):
                 "#!/usr/bin/env bash\n"
                 'printf "%s\\n" "$*" >> "$RUNTIME_LOG"\n'
                 'case "$1/$2" in\n'
-                '  run/*) while (($#)); do if [ "$1" = --name ]; then printf "%s\\n" "$2" > "$RUNTIME_NAME_FILE"; fi; shift; done; exit 125 ;;\n'
+                '  run/*)\n'
+                '    if [[ -v XDG_CONFIG_HOME || -v XDG_DATA_HOME ]]; then exit 92; fi\n'
+                '    while (($#)); do\n'
+                '      if [ "$1" = --name ]; then printf "%s\\n" "$2" > "$RUNTIME_NAME_FILE"; fi\n'
+                '      shift\n'
+                '    done\n'
+                '    exit 125 ;;\n'
                 '  container/ls) [ ! -e "$FOREIGN_PRESENT" ] || printf "%s|%s\\n" "$FOREIGN_ID" "$(cat "$RUNTIME_NAME_FILE")" ;;\n'
                 '  container/inspect) printf "%s|someone-else|not-this-fixture\\n" "$FOREIGN_ID" ;;\n'
                 '  container/rm) echo "unexpected removal" >> "$RUNTIME_LOG"; exit 90 ;;\n'
@@ -572,6 +578,8 @@ class ConsentTests(unittest.TestCase):
                 "BASEHARBOR_TEST_RUNTIME": "podman",
                 "RUNNER_TEMP": str(root),
                 "BASEHARBOR_TARGET": "demo-podman",
+                "XDG_CONFIG_HOME": str(root / "config"),
+                "XDG_DATA_HOME": str(root / "data"),
             })
             command = (
                 f'source "{helper}"; '
