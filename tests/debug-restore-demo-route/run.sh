@@ -19,11 +19,11 @@ bash "$DEMO_ROOT/scripts/install-baseharbor.sh" >"$ARTIFACT_DIR/install.txt" 2>&
 BAHA="$BASEHARBOR_INSTALL_DIR/baha"
 export BAHA
 
-"$BAHA" target create "$BASEHARBOR_TARGET" --provider "$BASEHARBOR_TEST_RUNTIME" --access "local-$BASEHARBOR_TEST_RUNTIME" --reference local --scope default --default >/dev/null
+"$BAHA" target new "$BASEHARBOR_TARGET" --runtime-provider "$BASEHARBOR_TEST_RUNTIME" --access "local-$BASEHARBOR_TEST_RUNTIME" --reference local --scope default --default >/dev/null
 
 cleanup() {
   set +e
-  timeout 60s "$BAHA" destroy --all --yes >/dev/null 2>&1 || true
+  timeout 60s "$BAHA" platform destroy --yes >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -32,7 +32,7 @@ source "$DEMO_ROOT/tests/lib.sh"
 rm -rf "$DEMO_ROOT/.baseharbor" "$DEMO_ROOT/baseharbor.yaml" "$DEMO_ROOT/baseharbor.repository.yaml"
 (
   cd "$DEMO_ROOT"
-  "$BAHA" app init demo --environment dev --sql --cache --s3-bucket uploads --require-secret APP_SECRET --workload-source compose:compose.yaml --workload-component demo-app
+  "$BAHA" app setup init demo --environment dev --sql --cache --s3-bucket uploads --require-secret APP_SECRET --workload-source compose:compose.yaml --workload-component demo-app
   cat >> baseharbor.yaml <<'EOF'
 runtime:
   permissions:
@@ -42,11 +42,11 @@ runtime:
       operations:
         - runtime.create
 EOF
-  "$BAHA" app init --tls local --yes
+  "$BAHA" app setup init --tls local --yes
   set +e
   timeout 300s "$BAHA" --verbose up --yes >"$ARTIFACT_DIR/first-up.txt" 2>&1
   set -e
-  printf '%s' 'acceptance-secret-value' | "$BAHA" app secret set APP_SECRET --stdin
+  printf '%s' 'acceptance-secret-value' | "$BAHA" app data secrets set APP_SECRET --stdin
   timeout 300s "$BAHA" --verbose app apply >"$ARTIFACT_DIR/apply.txt" 2>&1
 )
 
@@ -65,9 +65,9 @@ chmod 600 "$ARTIFACT_DIR/backup.pass"
 
 (
   cd "$DEMO_ROOT"
-  timeout 240s "$BAHA" app backup --password-file "$ARTIFACT_DIR/backup.pass" --output "$ARTIFACT_DIR/demo.bhbackup" >"$ARTIFACT_DIR/backup.txt" 2>&1
-  timeout 180s "$BAHA" app destroy --yes >"$ARTIFACT_DIR/destroy.txt" 2>&1
-  timeout 300s "$BAHA" app restore "$ARTIFACT_DIR/demo.bhbackup" --password-file "$ARTIFACT_DIR/backup.pass" >"$ARTIFACT_DIR/restore.txt" 2>&1
+  timeout 240s "$BAHA" app data backup --password-file "$ARTIFACT_DIR/backup.pass" --output "$ARTIFACT_DIR/demo.bhbackup" >"$ARTIFACT_DIR/backup.txt" 2>&1
+  timeout 180s "$BAHA" app setup destroy --yes >"$ARTIFACT_DIR/destroy.txt" 2>&1
+  timeout 300s "$BAHA" app data restore "$ARTIFACT_DIR/demo.bhbackup" --password-file "$ARTIFACT_DIR/backup.pass" >"$ARTIFACT_DIR/restore.txt" 2>&1
   timeout 120s "$BAHA" app doctor >"$ARTIFACT_DIR/restore-doctor.txt" 2>&1
 )
 
@@ -84,7 +84,7 @@ for attempt in 1 2 3 4 5 6; do
   if [ "$attempt" = "1" ]; then
     cp "$XDG_DATA_HOME/baseharbor/targets/$BASEHARBOR_TARGET/developer-access/dev/gateway/routes.json" "$ARTIFACT_DIR/routes-after-restore.json" 2>/dev/null || true
     "$BASEHARBOR_TEST_RUNTIME" ps -a --format '{{.ID}} {{.Names}} {{.Status}}' >"$ARTIFACT_DIR/runtime-ps-after-restore.txt" 2>&1 || true
-    (cd "$DEMO_ROOT" && "$BAHA" status --verbose) >"$ARTIFACT_DIR/status-after-restore.txt" 2>&1 || true
+    (cd "$DEMO_ROOT" && "$BAHA" app status --verbose) >"$ARTIFACT_DIR/status-after-restore.txt" 2>&1 || true
   fi
   sleep 2
 done

@@ -25,7 +25,7 @@ def snapshot(root):
 @contextmanager
 def mcp_session(baha, project, env=None):
     """Use the actual bounded stdio transport for static and native Footprint reads."""
-    process = subprocess.Popen([baha, "mcp", "serve"], cwd=project, env=env,
+    process = subprocess.Popen([baha, "system", "mcp", "serve"], cwd=project, env=env,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True, bufsize=1)
     request_id = 0
@@ -80,17 +80,17 @@ def main():
             return json.loads(subprocess.check_output([baha, *arguments], cwd=project,
                                                      env=env, timeout=30))
 
-        subprocess.run([baha, "target", "create", "mcp-static", "--provider", "docker",
+        subprocess.run([baha, "target", "new", "mcp-static", "--runtime-provider", "docker",
                         "--access", "local-docker", "--reference", "local", "--scope",
                         "default", "--default"], cwd=project, env=env, check=True,
                        stdout=subprocess.DEVNULL, timeout=30)
-        initialized = cli("init", "--quick", "--json")
+        initialized = cli("app", "setup", "init", "--quick", "--json")
         if not initialized.get("application_id"):
             raise RuntimeError("source-only init did not establish application identity")
         before = snapshot(root)
         with mcp_session(baha, project, env) as call:
             tools = {tool["name"]: tool for tool in call("tools/list", {})["tools"]}
-            for name in ["baseharbor.app.new", "baseharbor.app.edit", "baseharbor.app.footprint.show"]:
+            for name in ["baseharbor.app.setup.new", "baseharbor.app.setup.edit", "baseharbor.app.footprint.show"]:
                 if name not in tools:
                     raise RuntimeError("registered application operation is missing")
             footprint = call("tools/call", {"name": "baseharbor.app.footprint.show",
@@ -102,14 +102,14 @@ def main():
             if (not isinstance(actual, dict) or actual.get("version") != "baseharbor.footprint/v1"
                     or actual.get("target") != "mcp-static" or actual != expected):
                 raise RuntimeError("CLI/JSON and MCP Footprint contracts differ")
-            proposed = call("tools/call", {"name": "baseharbor.app.edit", "arguments": {
+            proposed = call("tools/call", {"name": "baseharbor.app.setup.edit", "arguments": {
                 "target": "mcp-static", "phase": "propose", "desired": {
                     "target": "mcp-static", "snapshot_revision": "deliberately-stale-static-snapshot"}}})
             refusal = proposed.get("structuredContent", {})
             if (proposed.get("isError") is not True or refusal.get("contract_version") != "v1"
                     or refusal.get("error", {}).get("code") != "conflict"):
                 raise RuntimeError("stale Edit proposal did not return a typed conflict")
-            unconsented = call("tools/call", {"name": "baseharbor.app.edit", "arguments": {
+            unconsented = call("tools/call", {"name": "baseharbor.app.setup.edit", "arguments": {
                 "target": "mcp-static", "phase": "apply", "desired": {
                     "target": "mcp-static", "snapshot_revision": "deliberately-stale-static-snapshot"}}})
             rejected = unconsented.get("structuredContent", {})

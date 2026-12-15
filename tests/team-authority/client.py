@@ -16,7 +16,7 @@ from urllib.parse import quote, urlsplit
 
 
 def issue_invitation(binary, core_root, target, station, invitation, environment=None):
-    args = [binary, 'onboard', '--invite', '--target', target, '--name', station,
+    args = [binary, 'access', 'user', 'invite', '--target', target, '--name', station,
             '--login', station, '--email', f'{station}@example.invalid',
             '--station', station, '--certificate-ttl', '1d', '--output', str(invitation)]
     master, terminal = pty.openpty()
@@ -95,7 +95,7 @@ class Workstation:
             self.environment.pop(key, None)
         self.binary = binary
         if invitation is not None:
-            self.cli('onboard', '--import', str(invitation), '--target-name', alias,
+            self.cli('platform', 'remote', 'connect', str(invitation), '--target-name', alias,
                      '--skip-host-trust', '--skip-hosts')
         self.environment['BASEHARBOR_TARGET'] = alias
         profile_path = root / 'state' / 'remote-connections' / alias / 'profile.json'

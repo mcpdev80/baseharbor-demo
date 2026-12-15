@@ -54,7 +54,7 @@ class ConsentTests(unittest.TestCase):
         self.assertIn("organization: demo-policy", runner)
         self.assertIn("operation: read", runner)
         self.assertIn("operations: [read]", runner)
-        self.assertLess(runner.index('"$BAHA" config organization set'), runner.index('"$BAHA" policy check -e "$policy_environment"'))
+        self.assertLess(runner.index('"$BAHA" platform organization set'), runner.index('"$BAHA" app policy check -e "$policy_environment"'))
         self.assertIn("set -Eeuo pipefail", runner)
         self.assertIn("trap 'policy_unexpected_err \"$LINENO\" \"$BASH_COMMAND\"' ERR", runner)
         self.assertIn("%s:%s: assertion command failed (exit %s): %q", runner)
@@ -78,15 +78,15 @@ class ConsentTests(unittest.TestCase):
             setup_body.index('operator_test_idp_login "$operator_environment"'),
         )
         self.assertNotIn('seed-operator-auth.py', login_body)
-        self.assertIn('"$BAHA" login -e "$operator_environment" --no-browser', test_idp)
-        self.assertNotIn('"$BAHA" login -e test --no-browser', test_idp)
+        self.assertIn('"$BAHA" access login -e "$operator_environment" --no-browser', test_idp)
+        self.assertNotIn('"$BAHA" access login -e test --no-browser', test_idp)
         self.assertIn('grep -Fxq "Target: $BASEHARBOR_TARGET"', test_idp)
         self.assertIn('grep -Fxq "Environment: $operator_environment"', test_idp)
         self.assertIn('grep -Fxq "Authenticated operator: $user_id"', test_idp)
         self.assertIn('grep -Fxq "Issuer: $BASEHARBOR_OPERATOR_OIDC_ISSUER"', test_idp)
         self.assertIn('BASEHARBOR_OPERATOR_OIDC_ISSUER="$realm_url"', test_idp)
         self.assertIn("BASEHARBOR_OPERATOR_OIDC_CLIENT_ID=baha-ci-test", test_idp)
-        self.assertIn('"$BAHA" login -e "$operator_environment" --no-browser', test_idp)
+        self.assertIn('"$BAHA" access login -e "$operator_environment" --no-browser', test_idp)
         self.assertIn('--cert "$BASEHARBOR_OPERATOR_TEST_CERT_FILE"', test_idp)
         self.assertIn('--key "$BASEHARBOR_OPERATOR_TEST_KEY_FILE"', test_idp)
         self.assertIn('"auth-x509-client-username-form"', test_idp)
@@ -103,7 +103,7 @@ class ConsentTests(unittest.TestCase):
             fake_baha = root / "baha"
             fake_baha.write_text(
                 "#!/usr/bin/env bash\n"
-                'if [[ "$1 $2 $3" == "config organization set" ]]; then\n'
+                'if [[ "$1 $2 $3 $4" == "platform organization set --source" ]]; then\n'
                 "  printf '{\\\"organization\\\":\\\"demo-policy\\\"}\\n'\n"
                 "  exit 0\n"
                 "fi\n"
@@ -219,16 +219,16 @@ class ConsentTests(unittest.TestCase):
         self.assertIn('operator_test_idp_setup dev', runner)
         self.assertIn('operator_test_idp_cleanup', runner)
         self.assertIn(
-            'run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" run_consented "$BAHA" up --yes',
+            'run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" run_consented "$BAHA" app up --yes',
             runner,
         )
-        self.assertNotIn('run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" "$BAHA" up --yes', runner)
+        self.assertNotIn('run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" "$BAHA" app up --yes', runner)
         self.assertIn('(cd "$DEMO_ROOT" && operator_test_idp_login dev)', runner)
         self.assertLess(runner.index('pass "Companion Adoption"'), runner.index('operator_test_idp_login dev'))
-        self.assertLess(runner.index('operator_test_idp_login dev'), runner.index('"$BAHA" connect demo/demo-app'))
+        self.assertLess(runner.index('operator_test_idp_login dev'), runner.index('"$BAHA" app connection add demo/demo-app'))
         auth_fixture = (Path(__file__).parent / "policy" / "operator-test-certificate.sh").read_text()
         self.assertIn('operator_test_idp_login() {', auth_fixture)
-        self.assertIn('"$BAHA" login -e "$operator_environment" --no-browser', auth_fixture)
+        self.assertIn('"$BAHA" access login -e "$operator_environment" --no-browser', auth_fixture)
         self.assertIn('grep -Fxq "Target: $BASEHARBOR_TARGET"', auth_fixture)
         self.assertIn('grep -Fxq "Environment: $operator_environment"', auth_fixture)
         self.assertIn('grep -Fxq "Issuer: $BASEHARBOR_OPERATOR_OIDC_ISSUER"', auth_fixture)
@@ -268,7 +268,7 @@ class ConsentTests(unittest.TestCase):
                 env=env, capture_output=True, text=True, check=False,
             )
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(login_log.read_text().splitlines(), ["login -e dev --no-browser"])
+            self.assertEqual(login_log.read_text().splitlines(), ["access login -e dev --no-browser"])
             self.assertIn("operator auth descriptor missing", result.stderr)
 
     def test_reconciliation_apply_steps_use_fixture_consent_wrapper(self):
@@ -276,9 +276,9 @@ class ConsentTests(unittest.TestCase):
         self.assertIn('operator_test_idp_setup dev', runner)
         self.assertIn('operator_test_idp_cleanup', runner)
         self.assertIn('reconcile_transcript="$ARTIFACT_DIR/reconcile-insync.txt"', runner)
-        self.assertIn('run_consented "$BAHA" app apply demo >"$reconcile_transcript" 2>&1', runner)
-        self.assertIn('run_consented "$BAHA" app apply demo >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1', runner)
-        self.assertNotIn('  "$BAHA" app apply demo >', runner)
+        self.assertIn('run_consented "$BAHA" app up demo >"$reconcile_transcript" 2>&1', runner)
+        self.assertIn('run_consented "$BAHA" app up demo >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1', runner)
+        self.assertNotIn('  "$BAHA" app up demo >', runner)
 
     def test_full_destroy_uses_exact_owner_labels_and_fails_closed_on_listing_errors(self):
         runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
@@ -581,7 +581,7 @@ class ConsentTests(unittest.TestCase):
         self.assertIn("set -Eeuo pipefail", runner)
         self.assertIn('trap \'backup_unexpected_err "$LINENO" "$?" "$BASH_COMMAND"\' ERR', runner)
         self.assertIn("backup-restore gate unexpected ERR: line=%s exit=%s", runner)
-        restore = runner.index('run_consented "$BAHA" app restore')
+        restore = runner.index('run_consented "$BAHA" app data restore')
         immediate = runner.index('--output "$ARTIFACT_DIR/native-topology-immediate-restore.json"')
         doctor = runner.index('"$BAHA" app doctor > "$ARTIFACT_DIR/restore-doctor.txt"')
         evidence = runner.index('"$BAHA" app evidence -o json > "$ARTIFACT_DIR/recovery-evidence-after-restore.json"')
@@ -601,19 +601,19 @@ class ConsentTests(unittest.TestCase):
         guard = 'if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then'
         start = runner.index(guard)
         reset = runner[start:runner.index("\nfi", start)]
-        self.assertIn('run_consented "$BAHA" destroy --all --yes', reset)
+        self.assertIn('run_consented "$BAHA" platform destroy --yes', reset)
         self.assertIn('test ! -e "$XDG_DATA_HOME/baseharbor"', reset)
-        self.assertIn('"$BAHA" target create "$BASEHARBOR_TARGET"', reset)
+        self.assertIn('"$BAHA" target new "$BASEHARBOR_TARGET"', reset)
         self.assertIn('bash "$DEMO_ROOT/tests/core-bootstrap.sh"', reset)
-        self.assertLess(reset.index('run_consented "$BAHA" destroy --all --yes'), reset.index('"$BAHA" target create'))
-        self.assertLess(reset.index('"$BAHA" target create'), reset.index('tests/core-bootstrap.sh'))
-        self.assertLess(runner.index('bash "$DEMO_ROOT/tests/core-bootstrap.sh"'), runner.index('"$BAHA" app init demo'))
+        self.assertLess(reset.index('run_consented "$BAHA" platform destroy --yes'), reset.index('"$BAHA" target new'))
+        self.assertLess(reset.index('"$BAHA" target new'), reset.index('tests/core-bootstrap.sh'))
+        self.assertLess(runner.index('bash "$DEMO_ROOT/tests/core-bootstrap.sh"'), runner.index('"$BAHA" app setup init demo'))
         self.assertIn("Atomic gates already receive that isolated setup", runner)
 
     def test_retained_restore_preserves_deployment_owner_before_restore(self):
         runner = (Path(__file__).parent / "backup-restore" / "run.sh").read_text()
         branch_start = runner.index('if [ "${BASEHARBOR_DEMO_RECOVERY_MODE:-retained}" = fresh-owner ]; then')
-        restore = runner.index('run_consented "$BAHA" app restore', branch_start)
+        restore = runner.index('run_consented "$BAHA" app data restore', branch_start)
         recovery_setup = runner[branch_start:restore]
 
         # Only fresh-owner recovery may destroy the deployment owner. In
@@ -622,9 +622,9 @@ class ConsentTests(unittest.TestCase):
         destroy_commands = [
             line.strip()
             for line in recovery_setup.splitlines()
-            if 'run_consented "$BAHA" app destroy' in line
+            if 'run_consented "$BAHA" app setup destroy' in line
         ]
-        self.assertEqual(destroy_commands, ['run_consented "$BAHA" app destroy --yes --full-reset'])
+        self.assertEqual(destroy_commands, ['run_consented "$BAHA" app setup destroy --yes'])
         self.assertNotIn("\n  else\n", recovery_setup)
         self.assertIn("Restore performs its own scoped reset", runner[restore - 200:restore])
 
@@ -945,7 +945,7 @@ class ConsentTests(unittest.TestCase):
                     "XDG_DATA_HOME": str(fixture_root / "data"),
                     "XDG_CONFIG_HOME": str(fixture_root / "config"),
                     "BAHA": str(binary),
-                }), mock.patch.object(sys, "argv", [str(root / "tests" / "fixture-consent.py"), str(binary), "app", "apply", "demo"]), \
+                }), mock.patch.object(sys, "argv", [str(root / "tests" / "fixture-consent.py"), str(binary), "app", "up", "demo"]), \
                      mock.patch.object(subprocess, "run", side_effect=run), \
                      contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
                      contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
@@ -955,7 +955,7 @@ class ConsentTests(unittest.TestCase):
         # The fixture recognized the exact Core human error and returned success
         # directly (no re-run needed: a re-run would re-hit the gate).
         self.assertEqual(len(seen_args), 1)
-        self.assertEqual(seen_args[0], [str(binary), "app", "apply", "demo", "--no-color"])
+        self.assertEqual(seen_args[0], [str(binary), "app", "up", "demo", "--no-color"])
 
     def test_app_apply_uses_pinned_plain_parser_and_current_provider_plan(self):
         digest = "4" * 64
@@ -1010,7 +1010,7 @@ class ConsentTests(unittest.TestCase):
                     "XDG_CONFIG_HOME": str(fixture_root / "config"),
                     "BAHA": str(binary),
                     "BASEHARBOR_TARGET": "demo-docker",
-                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "app", "apply", "demo"]), \
+                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "app", "up", "demo"]), \
                      mock.patch.object(subprocess, "run", side_effect=run), \
                      contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
                      contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
@@ -1019,8 +1019,8 @@ class ConsentTests(unittest.TestCase):
                 os.chdir(original_cwd)
 
         self.assertEqual(len(seen), 3)
-        self.assertEqual(seen[0][0], [str(binary), "app", "apply", "demo", "--no-color"])
-        self.assertEqual(seen[1][0], [str(binary), "app", "apply", "demo", "--no-color", "--confirm-candidate", digest])
+        self.assertEqual(seen[0][0], [str(binary), "app", "up", "demo", "--no-color"])
+        self.assertEqual(seen[1][0], [str(binary), "app", "up", "demo", "--no-color", "--confirm-candidate", digest])
         self.assertEqual(seen[2][0], seen[1][0])
         self.assertIsNone(seen[1][1])
         self.assertEqual(json.loads(seen[2][1]), {
@@ -1094,7 +1094,7 @@ class ConsentTests(unittest.TestCase):
                     "BASEHARBOR_DEMO_FIXTURE": str(fixture_root), "DEMO_ROOT": str(demo),
                     "XDG_DATA_HOME": str(fixture_root / "data"), "XDG_CONFIG_HOME": str(fixture_root / "config"),
                     "BAHA": str(binary), "BASEHARBOR_TARGET": "demo-docker",
-                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "app", "apply", "demo"]), \
+                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "app", "up", "demo"]), \
                      mock.patch.object(subprocess, "run", side_effect=run), \
                      contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
                      contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
@@ -1102,7 +1102,7 @@ class ConsentTests(unittest.TestCase):
             finally:
                 os.chdir(original_cwd)
         self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0][0], [str(binary), "app", "apply", "demo", "--no-color"])
+        self.assertEqual(seen[0][0], [str(binary), "app", "up", "demo", "--no-color"])
         self.assertIsNone(seen[0][1])
 
     def test_immutable_noop_precedes_plan_text_consent(self):
@@ -1142,7 +1142,7 @@ class ConsentTests(unittest.TestCase):
                     "BASEHARBOR_DEMO_FIXTURE": str(fixture_root), "DEMO_ROOT": str(demo),
                     "XDG_DATA_HOME": str(fixture_root / "data"), "XDG_CONFIG_HOME": str(fixture_root / "config"),
                     "BAHA": str(binary), "BASEHARBOR_TARGET": "demo-docker",
-                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "app", "apply", "demo"]), \
+                }), mock.patch.object(sys, "argv", [str(root / "fixture-consent.py"), str(binary), "app", "up", "demo"]), \
                      mock.patch.object(subprocess, "run", side_effect=run), \
                      contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
                      contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):

@@ -25,10 +25,10 @@ def main():
             "XDG_CONFIG_HOME": str(root / "config"), "XDG_DATA_HOME": str(root / "data"),
             "BASEHARBOR_STATE_DIR": str(root / "state"), "BASEHARBOR_LOGS_ENABLED": "false",
             "TERM": "xterm-256color"})
-        subprocess.run([binary, "target", "create", "new-edit-process", "--provider", "docker",
+        subprocess.run([binary, "target", "new", "new-edit-process", "--runtime-provider", "docker",
             "--access", "local-docker", "--reference", "local", "--scope", "default", "--default"],
             cwd=project, check=True, timeout=30, stdout=subprocess.DEVNULL)
-        subprocess.run([binary, "init", "--quick", "--json"], cwd=project, check=True,
+        subprocess.run([binary, "app", "setup", "init", "--quick", "--json"], cwd=project, check=True,
                        timeout=30, stdout=subprocess.DEVNULL)
         import new_edit
         parent = project / "children"

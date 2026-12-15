@@ -51,7 +51,7 @@ def write_source(device, version):
 
 
 def prepare_candidate(device):
-    process = subprocess.run([device.binary, '--no-input', 'up', '--json'], env=device.environment,
+    process = subprocess.run([device.binary, '--no-input', 'app', 'up', '--json'], env=device.environment,
                              cwd=device.checkout, capture_output=True, timeout=120)
     lines = process.stderr.strip().splitlines()
     if process.returncode and lines:
@@ -101,8 +101,8 @@ def first_deployment(first, peer):
     manifest = f'version: 1\napp:\n  name: {APP}\n  environment: {ENVIRONMENT}\nworkload:\n  components:\n    - api\n'
     (first.checkout / 'baseharbor.yaml').write_text(manifest)
     write_source(first, 'first')
-    first.cli('app', 'init')
-    args = ('up', '--confirm-candidate', prepare_candidate(first), '--json')
+    first.cli('app', 'setup', 'init')
+    args = ('app', 'up', '--confirm-candidate', prepare_candidate(first), '--json')
     tight_memory = False
     try:
         first.cli(*args)
@@ -134,7 +134,7 @@ def prepare_mutation(first, peer, app_id, original_revision, tight_memory):
         raise RuntimeError('The source change did not invalidate candidate approval')
     snapshot = current_snapshot(first)
     base = {'source_snapshot_digest': snapshot, 'skip_memory_preflight': tight_memory}
-    rejected = first.execute('apply', APP, ENVIRONMENT, dict(base, confirm_candidate=stale), 'stale-approval-' + attempt)
+    rejected = first.execute('app.up', APP, ENVIRONMENT, dict(base, confirm_candidate=stale), 'stale-approval-' + attempt)
     error = rejected.get('error') or {}
     if (rejected['state'] != 'failed' or 'candidate confirmation no longer matches the current submission' not in error.get('message', '')
             or attachment(peer, app_id, 'revision-after-stale-' + attempt)[1]['revision'] != original_revision):
@@ -206,7 +206,7 @@ def response_loss_and_replay(first, peer, app_id, previous_revision, target, tig
     consent = prepare_candidate(first)
     arguments = {'source_snapshot_digest': current_snapshot(first), 'confirm_candidate': consent,
                  'skip_memory_preflight': tight_memory}
-    location = first.execute('apply', APP, ENVIRONMENT, arguments, attempt, lose_receipt=True,
+    location = first.execute('app.up', APP, ENVIRONMENT, arguments, attempt, lose_receipt=True,
                              after_admission=first.wait_for_execution)
     status, original = first.request('GET', location)
     if status != 200 or original['state'] != 'succeeded' or not original.get('finished_at'):
@@ -227,7 +227,7 @@ def response_loss_and_replay(first, peer, app_id, previous_revision, target, tig
             raise TimeoutError('The original Core did not return after management restart')
         time.sleep(0.5)
     recovered = Workstation(first.binary, first.root, first.alias)
-    replay = recovered.execute('apply', APP, ENVIRONMENT, arguments, attempt)
+    replay = recovered.execute('app.up', APP, ENVIRONMENT, arguments, attempt)
     receipt_fields = ('execution_id', 'operation_id', 'actor', 'context', 'state', 'started_at', 'finished_at')
     if any(replay[field] != original[field] for field in receipt_fields):
         raise RuntimeError('The lost-response retry did not return the same durable execution')
@@ -249,7 +249,7 @@ def secret_privacy_and_revocation(binary, core, first, peer, app_id, revision, s
     if private_key_fragment is None:
         raise RuntimeError('The private key has no suitable nonpublic witness')
     for index, device in enumerate((first, peer)):
-        app_status = checked(device.execute('status', APP, ENVIRONMENT, {}, f'private-status-{index}'), 'application status')
+        app_status = checked(device.execute('app.status', APP, ENVIRONMENT, {}, f'private-status-{index}'), 'application status')
         app_list = checked(device.execute('app.list', '', ENVIRONMENT, {}, f'private-list-{index}'), 'application inventory')
         observations = [json.dumps(app_status).encode(), json.dumps(app_list).encode(),
                         json.dumps(attachment(device, app_id, 'private-read-' + str(index))).encode()]
@@ -259,7 +259,7 @@ def secret_privacy_and_revocation(binary, core, first, peer, app_id, revision, s
             if path.is_file() and not path.is_symlink() and path.stat().st_size <= 1024 * 1024:
                 if private_key_fragment in path.read_bytes():
                     raise RuntimeError('The Core secret was persisted in a workstation home')
-    subprocess.run([binary, '--no-input', 'workstation', 'revoke', station, '--yes'],
+    subprocess.run([binary, '--no-input', 'access', 'workstation', 'revoke', station, '--yes'],
                    capture_output=True, check=True, timeout=60, cwd=core)
     try:
         status, _ = first.request('GET', '/api/v1/management/installation')
@@ -276,7 +276,7 @@ def destroy_core(device, fixture):
     if status != 200 or core['installation_id'] != device.installation or core['tenant_id'] != device.tenant:
         raise RuntimeError('Cleanup is restricted to the enrolled fixture Core')
     subject = {'target': device.target, 'environment': ENVIRONMENT}
-    request = {'operation_id': 'installation.destroy', 'context': subject, 'wait_for_terminal': True,
+    request = {'operation_id': 'platform.destroy', 'context': subject, 'wait_for_terminal': True,
                'input': {'approval': False}}
     status, preview = device.request('POST', '/api/v1/machine/executions', request, 'team-cleanup-preview')
     if status != 200:
@@ -314,7 +314,7 @@ def destroy_core(device, fixture):
         # Verify the exact preflight state and native inventory independently.
         proof = 'verified-native-removal-after-disconnect'
     else:
-        if status != 200 or terminal['operation_id'] != 'installation.destroy':
+        if status != 200 or terminal['operation_id'] != 'platform.destroy':
             raise RuntimeError(f'Fixture teardown returned HTTP {status}')
         removed = checked(terminal, 'fixture teardown')
         if not removed['all'] or removed['preview'] or not removed['destroyed']:
@@ -369,7 +369,7 @@ def verify_foreign_alias(binary, root, target, original, original_app):
     enrolled = None
     second_receipt = None
     try:
-        subprocess.run([binary, 'target', 'create', target, '--provider', runtime, '--access', f'local-{runtime}',
+        subprocess.run([binary, 'target', 'new', target, '--runtime-provider', runtime, '--access', f'local-{runtime}',
                         '--reference', 'local', '--scope', 'default', '--default'],
                        env=environment, cwd=foreign, capture_output=True, check=True, timeout=45)
         subprocess.run(['bash', str(bootstrap)], env=environment, cwd=foreign,

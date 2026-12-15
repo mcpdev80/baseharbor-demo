@@ -460,7 +460,7 @@ class ConsentCaptureRegression(unittest.TestCase):
                 "BASEHARBOR_PROVIDER_POSTGRESQL_SCOPE": "application"})
         run_tty.assert_called_once()
         argv = run_tty.call_args.args[1]
-        self.assertEqual([new_edit.BAHA, "app", "apply", "--confirm-candidate", digest], argv)
+        self.assertEqual([new_edit.BAHA, "app", "up", "--confirm-candidate", digest], argv)
         rules = run_tty.call_args.args[2]
         self.assertTrue(any(
             rule.pattern.pattern.startswith("(?:Confirm the displayed provider changes")

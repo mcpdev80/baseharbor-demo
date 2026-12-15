@@ -7,10 +7,10 @@ trap 'rm -rf "$core_root"' EXIT
 (
   cd "$core_root"
   BASEHARBOR_DEMO_ALLOWED_PROJECT_ROOT="$core_root" \
-    run_consented "$BAHA" up --yes >"$ARTIFACT_DIR/core-bootstrap-up.txt" 2>&1 || {
+    run_consented "$BAHA" platform local up --yes >"$ARTIFACT_DIR/core-bootstrap-up.txt" 2>&1 || {
     cat "$ARTIFACT_DIR/core-bootstrap-up.txt" >&2
     exit 1
   }
-  "$BAHA" doctor >"$ARTIFACT_DIR/core-bootstrap-doctor.txt"
+  "$BAHA" platform local doctor >"$ARTIFACT_DIR/core-bootstrap-doctor.txt"
   grep -q '^READY' "$ARTIFACT_DIR/core-bootstrap-doctor.txt"
 )

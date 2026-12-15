@@ -132,7 +132,7 @@ section "Canonical development gateway security"
 
 (
   cd "$DEMO_ROOT"
-  "$BAHA" status -o json > "$ARTIFACT_DIR/security-canonical-status.json" 2>"$ARTIFACT_DIR/security-canonical-status.stderr.txt" || true
+  "$BAHA" app status -o json > "$ARTIFACT_DIR/security-canonical-status.json" 2>"$ARTIFACT_DIR/security-canonical-status.stderr.txt" || true
   test -s "$ARTIFACT_DIR/security-canonical-status.json" || {
     echo "canonical gateway status produced no JSON" >&2
     cat "$ARTIFACT_DIR/security-canonical-status.stderr.txt" >&2 || true

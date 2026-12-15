@@ -87,7 +87,7 @@ def candidate_confirmation(value):
     prefix = "candidate submission requires an explicit operator/automation consent (--confirm-candidate)"
     message = error.get("message", "")
     direct_message = prefix + "; refusing to record deployment state"
-    # `baha up` reports the same fail-closed candidate refusal through two
+    # `baha app up` reports the same fail-closed candidate refusal through two
     # nested pre-mutation boundaries. Accept that exact wrapper as well as the
     # direct `app apply` form; do not accept arbitrary messages that merely
     # contain the candidate-consent phrase.
@@ -252,12 +252,11 @@ def main():
     args = sys.argv[1:]
     if not args or Path(args[0]).resolve() != Path(os.environ["BAHA"]).resolve():
         raise ValueError("only selected Core binary may acknowledge fixture plans")
-    # The pinned Core `app apply` parser accepts at most one optional NAME and
-    # has no JSON-output option. Appending --json there makes it the NAME.
-    app_apply = len(args) >= 3 and args[1:3] == ["app", "apply"]
-    if not app_apply and "--json" not in args:
+    # The application-up gate uses the plain-text candidate and impact frames.
+    app_up = args[1:3] == ["app", "up"]
+    if not app_up and "--json" not in args:
         args.append("--json")
-    if app_apply and "--no-color" not in args:
+    if app_up and "--no-color" not in args:
         args.append("--no-color")
     env = dict(os.environ)
     env.pop("BASEHARBOR_PROVIDER_CHANGE_CONSENT", None)

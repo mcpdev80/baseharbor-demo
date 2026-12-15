@@ -125,7 +125,7 @@ fi
 printf '[acceptance] install: preparing BaseHarbor candidate\n'
 bash "$DEMO_ROOT/scripts/install-baseharbor.sh"
 export BAHA="$BASEHARBOR_INSTALL_DIR/baha"
-printf '[acceptance] install: candidate ready (%s)\n' "$("$BAHA" version | head -n1)"
+printf '[acceptance] install: candidate ready (%s)\n' "$("$BAHA" system version | head -n1)"
 export BASEHARBOR_TEST_RUNTIME="${BASEHARBOR_TEST_RUNTIME:-docker}"
 export BASEHARBOR_DEMO_FIXTURE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/baseharbor-demo-fixture.XXXXXX")"
 export XDG_CONFIG_HOME="$BASEHARBOR_DEMO_FIXTURE/config"
@@ -135,8 +135,8 @@ command -v "$BASEHARBOR_TEST_RUNTIME" >/dev/null 2>&1
 
 rm -rf "$XDG_CONFIG_HOME/baseharbor" "$XDG_DATA_HOME/baseharbor" "$XDG_DATA_HOME/baseharbor-recovery"
 printf '[acceptance] target: creating %s on %s\n' "$BASEHARBOR_TARGET" "$BASEHARBOR_TEST_RUNTIME"
-"$BAHA" target create "$BASEHARBOR_TARGET" \
-  --provider "$BASEHARBOR_TEST_RUNTIME" \
+"$BAHA" target new "$BASEHARBOR_TARGET" \
+  --runtime-provider "$BASEHARBOR_TEST_RUNTIME" \
   --access "local-$BASEHARBOR_TEST_RUNTIME" \
   --reference local \
   --scope default \
@@ -216,7 +216,7 @@ cleanup() {
     printf '[acceptance] cleanup: destroy registered BaseHarbor state\n' >&2
     # Installation teardown includes provider handoffs and ordered native stops.
     # Match the fixture command budget; a 90-second outer timeout truncates valid cleanup.
-    timeout --signal=TERM --kill-after=5s 900s python3 "$DEMO_ROOT/tests/fixture-consent.py" "$BAHA" destroy --all --yes >"$ARTIFACT_DIR/cleanup.json" 2>"$ARTIFACT_DIR/cleanup.stderr.txt"
+    timeout --signal=TERM --kill-after=5s 900s python3 "$DEMO_ROOT/tests/fixture-consent.py" "$BAHA" platform destroy --yes >"$ARTIFACT_DIR/cleanup.json" 2>"$ARTIFACT_DIR/cleanup.stderr.txt"
     cleanup_exit=$?
   fi
   foreign_check=0
@@ -304,7 +304,7 @@ environment_is_usable() {
   set +e
   (
     cd "$DEMO_ROOT"
-    "$BAHA" status -o json >"$status_file" 2>"$stderr_file"
+    "$BAHA" app status -o json >"$status_file" 2>"$stderr_file"
   )
   set -e
 

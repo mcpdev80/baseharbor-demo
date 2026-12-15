@@ -17,11 +17,11 @@ mkdir -p "$ARTIFACT_DIR"
 bash "$DEMO_ROOT/scripts/install-baseharbor.sh" >"$ARTIFACT_DIR/install.txt" 2>&1
 BAHA="$BASEHARBOR_INSTALL_DIR/baha"
 
-"$BAHA" target create "$BASEHARBOR_TARGET" --provider "$BASEHARBOR_TEST_RUNTIME" --access "local-$BASEHARBOR_TEST_RUNTIME" --reference local --scope default --default >/dev/null
+"$BAHA" target new "$BASEHARBOR_TARGET" --runtime-provider "$BASEHARBOR_TEST_RUNTIME" --access "local-$BASEHARBOR_TEST_RUNTIME" --reference local --scope default --default >/dev/null
 
 cleanup() {
   set +e
-  timeout 60s "$BAHA" destroy --all --yes >/dev/null 2>&1 || true
+  timeout 60s "$BAHA" platform destroy --yes >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -50,9 +50,9 @@ EOF
 
 (
   cd "$DEMO_ROOT"
-  "$BAHA" app init --tls local --yes >"$ARTIFACT_DIR/init.txt" 2>&1
+  "$BAHA" app setup init --tls local --yes >"$ARTIFACT_DIR/init.txt" 2>&1
   timeout 300s "$BAHA" --verbose up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
-  timeout 120s "$BAHA" status --verbose >"$ARTIFACT_DIR/status.txt" 2>&1
+  timeout 120s "$BAHA" app status --verbose >"$ARTIFACT_DIR/status.txt" 2>&1
 )
 
 grep -q '^READY' "$ARTIFACT_DIR/status.txt"

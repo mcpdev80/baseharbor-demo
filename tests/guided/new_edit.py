@@ -253,7 +253,7 @@ def resume_confirmed_edit_apply(project, operation, digest, consent, environment
              Rule(r"Is this installation running on a machine where you write code\?.*?Choice \[1\]:\s*$", "1\n", optional=True),
              Rule(r"PostgreSQL host port \[\d+\]:\s*$", "\n", optional=True)])
     run_tty("new-edit-" + project.name + "-" + operation + "-apply",
-            [BAHA, "app", "apply", "--confirm-candidate", digest], rules,
+            [BAHA, "app", "up", "--confirm-candidate", digest], rules,
             cwd=project, env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
             timeout=600, no_output_timeout=120)
 
@@ -313,7 +313,7 @@ def new_application(parent, name, *, sql=False, decision="run", native=True, env
             apply_changes_rule(decision, require_provider_changes=sql),
             Rule(r"Is this installation running on a machine where you write code\?.*?Choice \[1\]:\s*$", "1\n", optional=True),
             Rule(r"PostgreSQL host port \[\d+\]:\s*$", "\n", optional=True)])
-    run_tty("new-edit-" + name, [BAHA, "app", "new"], rules, cwd=ROOT,
+    run_tty("new-edit-" + name, [BAHA, "app", "setup", "new"], rules, cwd=ROOT,
             env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
             timeout=600, no_output_timeout=90)
     if decision in ("no", "cancel", "eof"):
@@ -337,7 +337,7 @@ def new_application(parent, name, *, sql=False, decision="run", native=True, env
 
 def apply_created_application(project, *, environment=None, name=None):
     """Bind the current source and run the normal explicitly consented lifecycle."""
-    argv = [BAHA, "app", "apply"]
+    argv = [BAHA, "app", "up"]
     env = {**os.environ, "BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})}
     first = subprocess.run(argv, cwd=project, env=env, capture_output=True, text=True, timeout=120)
     transcript = first.stdout + first.stderr
@@ -462,7 +462,7 @@ def edit_application(project, operation, *, instance=None, native=True, environm
         # continue the now-persisted intent through Apply with exactly the
         # digest Core printed; do not replay the already-completed Edit wizard.
         rc, transcript = run_tty(
-            "new-edit-" + project.name + "-" + operation, [BAHA, "app", "edit"], rules,
+            "new-edit-" + project.name + "-" + operation, [BAHA, "app", "setup", "edit"], rules,
             cwd=project, env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
             timeout=600,
             # Core bounds a read-only preview refresh at 120s. Let that bounded
@@ -476,7 +476,7 @@ def edit_application(project, operation, *, instance=None, native=True, environm
             resume_confirmed_edit_apply(project, operation, digest, consent, environment,
                                         instance=instance)
     else:
-        run_tty("new-edit-" + project.name + "-" + operation, [BAHA, "app", "edit"], rules,
+        run_tty("new-edit-" + project.name + "-" + operation, [BAHA, "app", "setup", "edit"], rules,
                 cwd=project, env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
                 timeout=600,
                 # Core bounds a read-only preview refresh at 120s. Let that bounded

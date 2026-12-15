@@ -200,7 +200,7 @@ def is_postgres_server(item):
 
 
 def owned_postgres():
-    preview = json.loads(cli(ROOT, "destroy", "--all", "--json"))
+    preview = json.loads(cli(ROOT, "platform", "destroy", "--json"))
     if preview.get("preview") is not True or preview.get("destroyed") is not False:
         raise RuntimeError("ownership query did not return a read-only destroy preview")
     result = {}

@@ -55,11 +55,11 @@ name: local-dev
 TARGET
 (
   cd "$DEMO_ROOT"
-  "$BAHA" config organization set --source local --location "$policy_org" --environment "$policy_environment" -o json \
+  "$BAHA" platform organization set --source local --location "$policy_org" --environment "$policy_environment" -o json \
     > "$ARTIFACT_DIR/policy-organization-active.json"
-  "$BAHA" policy explain -e "$policy_environment" | tee "$ARTIFACT_DIR/policy-explain.txt"
-  "$BAHA" policy check -e "$policy_environment" | tee "$ARTIFACT_DIR/policy-check.txt"
-  if run_json policy-check "$BAHA" policy check -e "$policy_environment" -o json; then
+  "$BAHA" app policy explain -e "$policy_environment" | tee "$ARTIFACT_DIR/policy-explain.txt"
+  "$BAHA" app policy check -e "$policy_environment" | tee "$ARTIFACT_DIR/policy-check.txt"
+  if run_json policy-check "$BAHA" app policy check -e "$policy_environment" -o json; then
     :
   else
     exit $?
@@ -71,7 +71,7 @@ before="$(sha256sum "$DEMO_ROOT/baseharbor.yaml" | awk '{print $1}')"
 policy_result="$ARTIFACT_DIR/policy-${policy_environment}.json"
 (
   cd "$DEMO_ROOT"
-  "$BAHA" policy check -e "$policy_environment" -o json > "$policy_result"
+  "$BAHA" app policy check -e "$policy_environment" -o json > "$policy_result"
 )
 after="$(sha256sum "$DEMO_ROOT/baseharbor.yaml" | awk '{print $1}')"
 if [[ "$before" != "$after" ]]; then

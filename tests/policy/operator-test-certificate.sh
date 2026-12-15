@@ -161,9 +161,9 @@ operator_test_idp_login() {
     return 2
   fi
   if [ "$candidate_editor_bootstrap" -eq 1 ] && [ -n "${BASEHARBOR_SOURCE_REF:-}" ] && [[ " $* " == *" --init-tenant "* ]]; then
-    env -u DEMO_ATOMIC_GATE -u BASEHARBOR_DEMO_OPERATOR_GATE "$BAHA" login -e "$operator_environment" --no-browser "$@" >"$dir/login.log" 2>&1 &
+    env -u DEMO_ATOMIC_GATE -u BASEHARBOR_DEMO_OPERATOR_GATE "$BAHA" access login -e "$operator_environment" --no-browser "$@" >"$dir/login.log" 2>&1 &
   else
-    "$BAHA" login -e "$operator_environment" --no-browser "$@" >"$dir/login.log" 2>&1 &
+    "$BAHA" access login -e "$operator_environment" --no-browser "$@" >"$dir/login.log" 2>&1 &
   fi
   login_pid=$!
   auth_url=""
@@ -173,7 +173,7 @@ operator_test_idp_login() {
     if ! kill -0 "$login_pid" 2>/dev/null; then cat "$dir/login.log" >&2; wait "$login_pid" || true; return 1; fi
     sleep 0.25
   done
-  [ -n "$auth_url" ] || { echo "baha login did not emit its authorization URL." >&2; cat "$dir/login.log" >&2; kill "$login_pid" 2>/dev/null || true; wait "$login_pid" || true; return 1; }
+  [ -n "$auth_url" ] || { echo "baha access login did not emit its authorization URL." >&2; cat "$dir/login.log" >&2; kill "$login_pid" 2>/dev/null || true; wait "$login_pid" || true; return 1; }
   # auth-code-file is read before the generated URL is printed, so a harness
   # cannot obtain the PKCE challenge for that hook. The existing no-browser
   # loopback callback accepts the same authorization-code flow and is driven

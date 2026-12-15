@@ -52,7 +52,7 @@ def main():
             case_root.mkdir()
             shutil.copy(demo / "compose.yaml", case_root / "compose.yaml")
             render_case(renderer, matrix, case["id"], case_root)
-            initialized = run([args.baha, "app", "init", "--quick", "--json"], case_root)
+            initialized = run([args.baha, "app", "setup", "init", "--quick", "--json"], case_root)
             if initialized.returncode:
                 raise SystemExit(f"{case['id']}: initialization failed:\n{initialized.stderr}")
             p = run([args.baha, "app", "plan", "-o", "json"], case_root)

@@ -8,8 +8,8 @@ test -s "$DEMO_ROOT/baseharbor.yaml"
 
 (
   cd "$DEMO_ROOT"
-  "$BAHA" plan | tee "$ARTIFACT_DIR/plan.txt"
-  run_json plan "$BAHA" plan -o json
+  "$BAHA" app plan | tee "$ARTIFACT_DIR/plan.txt"
+  run_json plan "$BAHA" app plan -o json
   preflight_ok=false
   for attempt in 1 2 3; do
     if "$BAHA" app preflight | tee "$ARTIFACT_DIR/preflight.txt"; then
@@ -19,8 +19,8 @@ test -s "$DEMO_ROOT/baseharbor.yaml"
     sleep 2
   done
   test "$preflight_ok" = true
-  "$BAHA" status | tee "$ARTIFACT_DIR/status.txt"
-  "$BAHA" doctor | tee "$ARTIFACT_DIR/doctor.txt"
+  "$BAHA" app status | tee "$ARTIFACT_DIR/status.txt"
+  "$BAHA" app doctor | tee "$ARTIFACT_DIR/doctor.txt"
 )
 
 grep -q '^READY' "$ARTIFACT_DIR/doctor.txt"
@@ -31,19 +31,19 @@ pass "Plan / Preflight / Status / Doctor" "advanced read-only diagnostics remain
 (
   cd "$DEMO_ROOT"
   run_consented "$BAHA" app down
-  run_consented "$BAHA" up | tee "$ARTIFACT_DIR/up-after-down.txt"
-  "$BAHA" doctor | tee "$ARTIFACT_DIR/doctor-after-resume.txt"
+  run_consented "$BAHA" app up | tee "$ARTIFACT_DIR/up-after-down.txt"
+  "$BAHA" app doctor | tee "$ARTIFACT_DIR/doctor-after-resume.txt"
 )
 grep -q '^READY' "$ARTIFACT_DIR/doctor-after-resume.txt"
 pass "Down / Up" "recommended repository command resumes persistent runtime"
 
 (
   cd "$DEMO_ROOT"
-  run_consented "$BAHA" up > "$ARTIFACT_DIR/up-idempotent.txt"
+  run_consented "$BAHA" app up > "$ARTIFACT_DIR/up-idempotent.txt"
 )
 (
   cd "$DEMO_ROOT"
-  "$BAHA" status -o json > "$ARTIFACT_DIR/up-idempotent-status.json"
+  "$BAHA" app status -o json > "$ARTIFACT_DIR/up-idempotent-status.json"
 )
 jq -e '.ready == true' "$ARTIFACT_DIR/up-idempotent-status.json" >/dev/null
-pass "Idempotency" "second baha up converged without manual repair"
+pass "Idempotency" "second baha app up converged without manual repair"

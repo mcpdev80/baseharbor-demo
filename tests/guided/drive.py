@@ -541,7 +541,7 @@ def run_guided_consent_flow(argv, rules):
     The test imports this module and calls THIS function with fake cores so the
     four counter-probes and both success paths are measured against the production
     path itself, not against a test-local copy of ``up_rules``. ``argv`` is the
-    process argument vector (e.g. ``[BAHA, "--verbose", "up"]``); ``rules`` is the
+    process argument vector (e.g. ``[BAHA, "--verbose", "app", "up"]``); ``rules`` is the
     production set ``drive.up_rules`` (imported, not copied).
 
     Returns a dict with the terminal outcome keys used by the test:
@@ -667,7 +667,7 @@ def run_guided_consent_flow(argv, rules):
 
 if __name__ == "__main__":
     print("[phase] guided init: interactive capability selection", flush=True)
-    run_tty("guided-init", [BAHA, "init"], init_rules, no_output_timeout=120)
+    run_tty("guided-init", [BAHA, "app", "setup", "init"], init_rules, no_output_timeout=120)
 
     result = run_guided_consent_flow([BAHA], up_rules)
     if result["outcome"] == "abort":

@@ -21,7 +21,7 @@ cleanup_companion() {
   if [ -d "$companion" ]; then
     (
       cd "$companion"
-      run_consented "$BAHA" app destroy --yes --full-reset >"$ARTIFACT_DIR/companion-cleanup.json" 2>"$ARTIFACT_DIR/companion-cleanup.stderr.txt"
+      run_consented "$BAHA" app setup destroy --yes >"$ARTIFACT_DIR/companion-cleanup.json" 2>"$ARTIFACT_DIR/companion-cleanup.stderr.txt"
     )
     cleanup_status=$?
   fi
@@ -148,16 +148,16 @@ PY
 # Commands are dependent, so later setup must not continue after a failed step.
 (
   cd "$companion"
-  run_connectivity_step inspect "$ARTIFACT_DIR/companion-inspect.txt" "$BAHA" app inspect .
-  run_connectivity_step init "$ARTIFACT_DIR/companion-init.json" "$BAHA" app init --quick --json
-  run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" run_consented "$BAHA" up --yes
+  run_connectivity_step inspect "$ARTIFACT_DIR/companion-inspect.txt" "$BAHA" app setup inspect .
+  run_connectivity_step init "$ARTIFACT_DIR/companion-init.json" "$BAHA" app setup init --quick --json
+  run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" run_consented "$BAHA" app up --yes
   run_connectivity_step doctor "$ARTIFACT_DIR/companion-doctor.txt" "$BAHA" app doctor
 )
 grep -q '^READY' "$ARTIFACT_DIR/companion-doctor.txt"
 companion_app_name="$(awk '/^[[:space:]]*name:[[:space:]]*/ {sub(/^[[:space:]]*name:[[:space:]]*/, ""); gsub(/["'\'' ]/, ""); print; exit}' "$companion/baseharbor.yaml")"
 [ -n "$companion_app_name" ]
 printf '%s\n' "$companion_app_name" > "$ARTIFACT_DIR/companion-app-name.txt"
-pass "Companion Adoption" "second ordinary Compose app adopted through baha up"
+pass "Companion Adoption" "second ordinary Compose app adopted through baha app up"
 
 if [ -n "${CI:-}" ]; then
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
@@ -169,11 +169,11 @@ fi
 
 (
   cd "$companion"
-  "$BAHA" app inspect . -o json > "$ARTIFACT_DIR/companion-inspect-after-up.json"
+  "$BAHA" app setup inspect . -o json > "$ARTIFACT_DIR/companion-inspect-after-up.json"
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
-    env -u DEMO_ATOMIC_GATE -u BASEHARBOR_DEMO_OPERATOR_GATE "$BAHA" status -o json > "$ARTIFACT_DIR/companion-status.json"
+    env -u DEMO_ATOMIC_GATE -u BASEHARBOR_DEMO_OPERATOR_GATE "$BAHA" app status -o json > "$ARTIFACT_DIR/companion-status.json"
   else
-    "$BAHA" status -o json > "$ARTIFACT_DIR/companion-status.json"
+    "$BAHA" app status -o json > "$ARTIFACT_DIR/companion-status.json"
   fi
 )
 "$CONTAINER_CLI" ps -a --format '{{.ID}}	{{.Names}}	{{.Label "com.docker.compose.project"}}	{{.Label "com.docker.compose.service"}}' > "$ARTIFACT_DIR/connectivity-runtime-containers.tsv" 2>&1 || true
@@ -183,7 +183,7 @@ fi
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
     connect_command=(run_candidate_operator_command connect demo/demo-app "$companion_app_name/companion-app")
   else
-    connect_command=("$BAHA" connect demo/demo-app "$companion_app_name/companion-app")
+    connect_command=("$BAHA" app connection add demo/demo-app "$companion_app_name/companion-app")
   fi
   if ! "${connect_command[@]}" > "$ARTIFACT_DIR/connect.txt" 2> "$ARTIFACT_DIR/connect.stderr.txt"; then
     cat "$ARTIFACT_DIR/connect.stderr.txt" >&2 || true
@@ -193,7 +193,7 @@ fi
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
     run_candidate_operator_command connections > "$ARTIFACT_DIR/connections.txt"
   else
-    "$BAHA" connections > "$ARTIFACT_DIR/connections.txt"
+    "$BAHA" app connection list > "$ARTIFACT_DIR/connections.txt"
   fi
 )
 grep -q 'demo' "$ARTIFACT_DIR/connections.txt"
@@ -206,8 +206,8 @@ pass "Cross-App Connectivity" "directed connection created"
     run_candidate_operator_command disconnect demo/demo-app "$companion_app_name/companion-app" > "$ARTIFACT_DIR/disconnect.txt"
     run_candidate_operator_command connections > "$ARTIFACT_DIR/connections-after-disconnect.txt"
   else
-    "$BAHA" disconnect demo/demo-app "$companion_app_name/companion-app" > "$ARTIFACT_DIR/disconnect.txt"
-    "$BAHA" connections > "$ARTIFACT_DIR/connections-after-disconnect.txt"
+    "$BAHA" app connection remove demo/demo-app "$companion_app_name/companion-app" > "$ARTIFACT_DIR/disconnect.txt"
+    "$BAHA" app connection list > "$ARTIFACT_DIR/connections-after-disconnect.txt"
   fi
 )
 assert_no_grep_match -q "demo.*$companion_app_name" "$ARTIFACT_DIR/connections-after-disconnect.txt"
@@ -215,7 +215,7 @@ pass "Cross-App Isolation" "disconnect removed directed access"
 
 (
   cd "$companion"
-  run_consented "$BAHA" app destroy --yes --full-reset >"$ARTIFACT_DIR/companion-destroy.json" 2>"$ARTIFACT_DIR/companion-destroy.stderr.txt"
+  run_consented "$BAHA" app setup destroy --yes >"$ARTIFACT_DIR/companion-destroy.json" 2>"$ARTIFACT_DIR/companion-destroy.stderr.txt"
 )
 trap - EXIT
 rm -rf "$companion_parent"
