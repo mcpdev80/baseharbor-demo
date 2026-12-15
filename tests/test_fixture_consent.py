@@ -46,6 +46,13 @@ class ConsentTests(unittest.TestCase):
             self.assertEqual(failed.stdout, b"partial")
             self.assertEqual(failed_artifact.read_bytes(), b"partial")
 
+    def test_backup_restore_authenticates_before_restore_health_verification(self):
+        runner = (Path(__file__).parent / "backup-restore" / "run.sh").read_text()
+        restore = runner.index('run_consented "$BAHA" app data restore')
+        authenticate = runner.index('operator_test_idp_setup dev')
+        self.assertLess(authenticate, restore)
+        self.assertLess(restore, runner.index('"$BAHA" app doctor', restore))
+
     def test_policy_gate_uses_dev_environment_and_secret_safe_diagnostic(self):
         runner = (Path(__file__).parent / "policy" / "run.sh").read_text()
         test_idp = (Path(__file__).parent / "policy" / "operator-test-certificate.sh").read_text()

@@ -190,6 +190,12 @@ print('Fresh-owner fixture: native full reset completed; only exact original can
 PY
   fi
 
+  if [ -n "${CI:-}" ]; then
+    # Restore verifies Doctor before it reports a healthy recovered application.
+    source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
+    trap operator_test_idp_cleanup EXIT
+    operator_test_idp_setup dev
+  fi
   # In retained-owner mode, keep the registered deployment identity in place.
   # Restore performs its own scoped reset under the separate restore consent.
   run_consented "$BAHA" app data restore "$ARTIFACT_DIR/demo.bhbackup" \
@@ -199,11 +205,6 @@ PY
   python3 "$DEMO_ROOT/tests/native-default-topology.py" --profile recovery \
     --compare-keycloak-baseline "$ARTIFACT_DIR/recovery-keycloak-baseline.json" \
     --output "$ARTIFACT_DIR/native-topology-immediate-restore.json"
-  if [ -n "${CI:-}" ]; then
-    source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
-    trap operator_test_idp_cleanup EXIT
-    operator_test_idp_setup dev
-  fi
   "$BAHA" app doctor > "$ARTIFACT_DIR/restore-doctor.txt"
   "$BAHA" app evidence -o json > "$ARTIFACT_DIR/recovery-evidence-after-restore.json"
 
