@@ -37,7 +37,7 @@ jobs:
           changed="$(mktemp)"
           trap 'rm -- "$changed"' EXIT
           git diff --name-only --no-renames -z "$base" "$DEMO_HEAD_SHA" > "$changed"
-          declare -A selected=()
+          declare -A selected=() static=() release_native=()
           guided=false
           mcp=false
           owned_runtime_tests=false
@@ -57,6 +57,19 @@ jobs:
               tests/connectivity/run.sh) selected[connectivity]=1 ;;
               tests/full-destroy/run.sh) selected[full-destroy]=1 ;;
               tests/mcp/*) mcp=true ;;
+              tests/agent/run.sh) static[agent]=1 ;;
+              tests/init/run.sh) static[init]=1 ;;
+              tests/shell-ux/run.sh) static[shell-ux]=1 ;;
+              tests/static-adopt-fixture.py) static[init]=1; static[shell-ux]=1 ;;
+              tests/atomic-bootstrap.sh|tests/core-bootstrap.sh) release_native[guided]=1; release_native[lifecycle]=1 ;;
+              tests/backup-restore/run.sh|tests/recovery-continuity.py|tests/debug-restore-route/run.sh|tests/debug-restore-demo-route/run.sh) release_native[backup-restore]=1 ;;
+              tests/data-capabilities/*) release_native[data-capabilities]=1 ;;
+              tests/failure/run.sh) release_native[failure]=1 ;;
+              tests/identity/run.sh|tests/debug-keycloak-runtime/run.sh) release_native[identity]=1 ;;
+              tests/lifecycle/run.sh) release_native[lifecycle]=1 ;;
+              tests/security/run.sh) release_native[security]=1 ;;
+              tests/debug-cleanup-provenance-order/run.sh) selected[full-destroy]=1 ;;
+              tests/debug-reconciliation-runtime/run.sh) selected[reconciliation]=1 ;;
               tests/policy/operator-test-certificate.sh|tests/policy/run.sh|tests/policy/README.md|tests/policy/seed-operator-auth.py) selected[policy]=1 ;;
               tests/reconciliation/run.sh) selected[reconciliation]=1 ;;
               tests/team-authority/*) selected[team-authority]=1 ;;
@@ -85,8 +98,22 @@ jobs:
               gates+=("$gate")
             fi
           done
-          printf 'guided=%s\nmcp=%s\nowned_runtime_tests=%s\ngates=%s\n' "$guided" "$mcp" "$owned_runtime_tests" "${gates[*]}" >> "$GITHUB_OUTPUT"
-          if [[ "$guided" == false && "$mcp" == false && "$owned_runtime_tests" == false && ${#gates[@]} == 0 ]]; then
+          static_gates=()
+          for gate in agent init shell-ux; do
+            if [[ "${static[$gate]:-0}" == 1 ]]; then
+              static_gates+=("$gate")
+            fi
+          done
+          release_gates=()
+          for gate in backup-restore data-capabilities failure guided identity lifecycle security; do
+            if [[ "${release_native[$gate]:-0}" == 1 ]]; then
+              release_gates+=("$gate")
+            fi
+          done
+          printf 'guided=%s\nmcp=%s\nowned_runtime_tests=%s\ngates=%s\nstatic_gates=%s\nrelease_gates=%s\n' \
+            "$guided" "$mcp" "$owned_runtime_tests" "${gates[*]}" "${static_gates[*]}" "${release_gates[*]}" >> "$GITHUB_OUTPUT"
+          if [[ "$guided" == false && "$mcp" == false && "$owned_runtime_tests" == false &&
+                ${#gates[@]} == 0 && ${#static_gates[@]} == 0 && ${#release_gates[@]} == 0 ]]; then
             echo "No affected Demo check for this exact documentation-only diff."
           fi
       - name: Run existing guided consent regressions at the exact Demo PR head
@@ -109,8 +136,21 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         shell: bash
         run: python3 -m unittest discover -s scripts -p test_owned_runtime_diagnostics.py -v
+      - name: Validate changed acceptance scripts
+        shell: bash
+        env:
+          DEMO_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="$(git merge-base "$DEMO_BASE_SHA" HEAD)"
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              *.sh) bash -n -- "$path" ;;
+              *.py) python3 -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(), filename=sys.argv[1])' "$path" ;;
+            esac
+          done < <(git diff --name-only --diff-filter=ACMRT -z "$base" HEAD)
       - name: Validate pinned Core revision
-        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true'
+        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true' || steps.scope.outputs.static_gates != '' || steps.scope.outputs.release_gates != ''
         id: core
         shell: bash
         run: |
@@ -119,7 +159,7 @@ jobs:
           [[ "$candidate" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$candidate" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true'
+        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true' || steps.scope.outputs.static_gates != '' || steps.scope.outputs.release_gates != ''
         with:
           repository: mcpdev80/baseharbor
           ref: ${{ steps.core.outputs.sha }}
@@ -130,7 +170,7 @@ jobs:
         shell: bash
         run: bash .core-runtime-tools/scripts/ci-core-rootless-runtime.sh
       - uses: actions/setup-go@v7
-        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true'
+        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true' || steps.scope.outputs.static_gates != ''
         with:
           go-version-file: .core-runtime-tools/go.mod
           cache: false
@@ -174,6 +214,57 @@ jobs:
           fi
           export DEMO_ROOT="$GITHUB_WORKSPACE"
           bash tests/mcp/run.sh
+      - name: Run selected static Demo gates against pinned Core
+        if: steps.scope.outputs.static_gates != ''
+        shell: bash
+        env:
+          STATIC_GATES: ${{ steps.scope.outputs.static_gates }}
+          CORE_SHA: ${{ steps.core.outputs.sha }}
+          BASEHARBOR_TEST_RUNTIME: static
+        run: |
+          set -euo pipefail
+          test "$(git -C .core-runtime-tools rev-parse HEAD)" = "$CORE_SHA"
+          export DEMO_ROOT="$GITHUB_WORKSPACE"
+          fixture_baha="${BASEHARBOR_PREBUILT_BINARY:-$RUNNER_TEMP/demo-static-fixture-baha}"
+          if [[ -z "${BASEHARBOR_PREBUILT_BINARY:-}" ]]; then
+            (cd .core-runtime-tools && go build -trimpath -o "$fixture_baha" ./cmd/baha)
+          fi
+          stock_baha="$RUNNER_TEMP/demo-static-stock-baha"
+          (cd .core-runtime-tools && GOFLAGS='' go build -trimpath -o "$stock_baha" ./cmd/baha)
+          read -r -a gates <<< "$STATIC_GATES"
+          for gate in "${gates[@]}"; do
+            case "$gate" in
+              agent) baha="$stock_baha" ;;
+              init|shell-ux) baha="$fixture_baha" ;;
+              *) exit 2 ;;
+            esac
+            fixture="$(mktemp -d "$RUNNER_TEMP/demo-static-$gate.XXXXXX")"
+            ARTIFACT_DIR="$fixture/artifacts" TMPDIR="$fixture" XDG_CONFIG_HOME="$fixture/config" \
+              XDG_DATA_HOME="$fixture/data" BASEHARBOR_STATE_DIR="$fixture/state" \
+              GATE="$gate" BASEHARBOR_DEMO_OPERATOR_GATE="$gate" BAHA="$baha" BAHA_INSPECT="$stock_baha" \
+              bash "tests/$gate/run.sh"
+          done
+      - name: Verify native handoff to the v0.4.28 release gates
+        if: steps.scope.outputs.release_gates != ''
+        shell: bash
+        env:
+          RELEASE_GATES: ${{ steps.scope.outputs.release_gates }}
+          CORE_SHA: ${{ steps.core.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C .core-runtime-tools rev-parse HEAD)" = "$CORE_SHA"
+          python3 - .core-runtime-tools "$RELEASE_GATES" <<'PY'
+          import json, pathlib, runpy, sys
+
+          core = pathlib.Path(sys.argv[1])
+          planner = runpy.run_path(str(core / "scripts/pre-release-check-plan.py"))
+          inventory = json.loads((core / "scripts/release-requirements.json").read_text())
+          available = planner["available_gates"](inventory, "v0.4.28")
+          required = {f"atomic/{runtime}/{name}" for name in sys.argv[2].split() for runtime in ("docker", "podman")}
+          if missing := sorted(required - available):
+              raise SystemExit("Required release gates are absent from pinned Core: " + ", ".join(missing))
+          print("Native checks still required during release qualification: " + ", ".join(sorted(required)))
+          PY
       - name: Run existing selected acceptance gates at the exact Demo PR head
         if: steps.scope.outputs.gates != ''
         shell: bash
