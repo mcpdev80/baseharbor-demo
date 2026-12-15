@@ -63,14 +63,11 @@ def write_fake_core(lines, exit_code, delay=0.6, final_delay=None):
         fh.write('if sys.argv[1:4] != ["--verbose", "app", "up"]:\n')
         fh.write('    sys.stderr.write("Error: unexpected guided command path\\n")\n')
         fh.write('    sys.exit(2)\n')
-        # The production feature probe invokes ``up --confirm-candidate`` with
-        # no digest. A supported Core rejects this parse-only call with its
-        # specific missing-DIGEST message, before any mutation. Simulate that
-        # positive parser signal; the real second up has a digest and follows
-        # the interactive prompts + READY path below.
-        fh.write('if "--confirm-candidate" in sys.argv and sys.argv[-1] == "--confirm-candidate":\n')
-        fh.write('    sys.stderr.write("Error: --confirm-candidate requires DIGEST\\n")\n')
-        fh.write('    sys.exit(2)\n')
+        # Match the canonical help exposed by Core. Only the exact digest
+        # on the following interactive invocation can grant consent.
+        fh.write('if sys.argv[-1] == "--help":\n')
+        fh.write('    print("Usage:\\n  baha app up [NAME] [--confirm-candidate <digest>]")\n')
+        fh.write('    sys.exit(0)\n')
         # The production flow runs the SAME core argv twice (first `up`, then
         # `up --confirm-candidate`). A real Core reaches READY on the second run
         # after the digest is supplied, so the fake core is stateful: the first
@@ -163,6 +160,22 @@ def flow_ready(core_path, exit_code, timeout=30):
 
 
 class ConsentCaptureRegression(unittest.TestCase):
+    def test_feature_probe_requires_successful_canonical_usage(self):
+        argv = ["baha", "--verbose", "app", "up"]
+        supported = "Usage:\n  baha app up [NAME] [--confirm-candidate <digest>]\n"
+        for output, stderr, status, expected in (
+            (supported, "", 0, True),
+            ("Usage:\n  baha up [--confirm-candidate <digest>]\n", "", 0, False),
+            ("Core requires --confirm-candidate <digest>", "", 0, False),
+            (supported, "unrelated error", 0, False),
+            (supported, "", 1, False),
+        ):
+            with self.subTest(output=output, stderr=stderr, status=status):
+                fake = SimpleNamespace(stdout=output, stderr=stderr, returncode=status)
+                with mock.patch.object(drive.subprocess, "run", return_value=fake) as run:
+                    self.assertEqual(expected, drive.binary_supports_confirm_candidate(argv))
+                self.assertEqual([*argv, "--help"], run.call_args.args[0])
+
     def test_edit_add_provider_selection_advances_with_line_enter(self):
         instance = "postgresql/application/fixture/dev/default"
         with mock.patch("new_edit.state_snapshot", return_value={}), \

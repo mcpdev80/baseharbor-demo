@@ -8,7 +8,6 @@ import subprocess
 import sys
 import struct
 import termios
-import tempfile
 import time
 from pathlib import Path
 
@@ -34,46 +33,20 @@ class Rule:
         return self.response
 
 def binary_supports_confirm_candidate(argv):
-    """Feature detection: does the Core 'up' binary expose --confirm-candidate?
-
-    Backward-compat guard: pinned Core that predates the candidate-consent
-    surface has no such flag and fails with 'unknown option --confirm-candidate';
-    a re-run with the flag would crash there, so we must never supply it for
-    such a binary. We probe behaviorally rather than by --help, because the
-    flag is parsed manually and is intentionally absent from the usage listing.
-
-    Fail-closed by design (review-128a finding 2): support is only *affirmed*
-    on a positive, unambiguous signal — the literal `unknown option
-    --confirm-candidate` rejection string being ABSENT, i.e. the binary parsed
-    the flag and proceeded past it. Every other probe outcome (missing/broken
-    binary, timeout, an early/unknown error message, a non-zero exit) is treated
-    as an inconclusive probe and never re-run `up` with the flag. The probe
-    deliberately omits the digest and invokes the actual `up` subcommand, so a
-    supported parser returns its specific "requires DIGEST" usage error before
-    any application lifecycle or provider mutation can run. A timeout is NOT
-    evidence of support — a missing or hanging binary times out equally.
-    """
-    probe_dir = None
+    """Check that canonical app up advertises the exact consent option."""
     try:
-        probe_dir = tempfile.mkdtemp(prefix="confirm-candidate-probe-")
         proc = subprocess.run(
-            [*argv, "--confirm-candidate"],
-            cwd=probe_dir,
+            [*argv, "--help"],
             capture_output=True,
             text=True,
             timeout=20,
         )
-        output = (proc.stdout + proc.stderr).replace("\r", "")
     except (OSError, subprocess.TimeoutExpired):
-        # Missing/broken binary, permission error, or a hang. None of these is a
-        # positive support signal: fail closed, do not re-run with the flag.
         return False
-    # Positive, unambiguous signal: the parser recognized the option and
-    # rejected the missing value before entering any lifecycle operation.
-    return (
-        proc.returncode != 0
-        and "--confirm-candidate requires DIGEST" in output
-        and "unknown option --confirm-candidate" not in output
+
+    usage_line = r"^\s*baha app up\b[^\r\n]*\[--confirm-candidate <digest>\]"
+    return proc.returncode == 0 and not proc.stderr.strip() and bool(
+        re.search(usage_line, ANSI_ESCAPE.sub("", proc.stdout), re.M)
     )
 
 
