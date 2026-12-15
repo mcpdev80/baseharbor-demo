@@ -52,11 +52,11 @@ run_connectivity_step() {
   return "$rc"
 }
 
-run_candidate_operator_command() {
-  local command_name="$1"
+run_candidate_connection() {
+  local action="$1"
   shift
   [ -n "${BASEHARBOR_SOURCE_REF:-}" ] || { echo "Candidate operator command used outside candidate mode." >&2; return 2; }
-  python3 - "$BASEHARBOR_DEMO_FIXTURE" "$BASEHARBOR_TARGET" "$BASEHARBOR_TEST_RUNTIME" "$BAHA" "$command_name" "$@" <<'PY'
+  python3 - "$BASEHARBOR_DEMO_FIXTURE" "$BASEHARBOR_TARGET" "$BASEHARBOR_TEST_RUNTIME" "$BAHA" "$action" "$@" <<'PY'
 import json, os, re, stat, subprocess, sys
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -65,8 +65,8 @@ def fail(message):
     print("candidate connectivity fixture: " + message, file=sys.stderr)
     raise SystemExit(2)
 
-fixture, target, runtime, baha, command, *args = sys.argv[1:]
-if command not in {"connect", "connections", "disconnect"}:
+fixture, target, runtime, baha, action, *args = sys.argv[1:]
+if action not in {"add", "list", "remove"}:
     fail("unsupported authenticated command")
 if not re.fullmatch(r"[0-9a-f]{40}", os.environ.get("BASEHARBOR_SOURCE_REF", "")):
     fail("Core candidate source reference is not an exact commit")
@@ -140,7 +140,7 @@ env = os.environ.copy()
 env.pop("DEMO_ATOMIC_GATE", None)
 env.pop("BASEHARBOR_DEMO_OPERATOR_GATE", None)
 env["BASEHARBOR_API_DATABASE_URL"] = uri
-os.execvpe(baha, [baha, command, *args], env)
+os.execvpe(baha, [baha, "app", "connection", action, *args], env)
 PY
 }
 
@@ -181,7 +181,7 @@ fi
 (
   cd "$DEMO_ROOT"
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
-    connect_command=(run_candidate_operator_command connect demo/demo-app "$companion_app_name/companion-app")
+    connect_command=(run_candidate_connection add demo/demo-app "$companion_app_name/companion-app")
   else
     connect_command=("$BAHA" app connection add demo/demo-app "$companion_app_name/companion-app")
   fi
@@ -191,7 +191,7 @@ fi
     exit 1
   fi
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
-    run_candidate_operator_command connections > "$ARTIFACT_DIR/connections.txt"
+    run_candidate_connection list > "$ARTIFACT_DIR/connections.txt"
   else
     "$BAHA" app connection list > "$ARTIFACT_DIR/connections.txt"
   fi
@@ -203,8 +203,8 @@ pass "Cross-App Connectivity" "directed connection created"
 (
   cd "$DEMO_ROOT"
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
-    run_candidate_operator_command disconnect demo/demo-app "$companion_app_name/companion-app" > "$ARTIFACT_DIR/disconnect.txt"
-    run_candidate_operator_command connections > "$ARTIFACT_DIR/connections-after-disconnect.txt"
+    run_candidate_connection remove demo/demo-app "$companion_app_name/companion-app" > "$ARTIFACT_DIR/disconnect.txt"
+    run_candidate_connection list > "$ARTIFACT_DIR/connections-after-disconnect.txt"
   else
     "$BAHA" app connection remove demo/demo-app "$companion_app_name/companion-app" > "$ARTIFACT_DIR/disconnect.txt"
     "$BAHA" app connection list > "$ARTIFACT_DIR/connections-after-disconnect.txt"
