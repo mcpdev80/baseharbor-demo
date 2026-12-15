@@ -252,12 +252,14 @@ def main():
     args = sys.argv[1:]
     if not args or Path(args[0]).resolve() != Path(os.environ["BAHA"]).resolve():
         raise ValueError("only selected Core binary may acknowledge fixture plans")
-    # The application-up gate uses the plain-text candidate and impact frames.
+    # The human renderer summarizes the plan. JSON carries the exact typed
+    # challenge needed for a positive fixture to acknowledge its consequences.
     app_up = args[1:3] == ["app", "up"]
-    if not app_up and "--json" not in args:
+    if app_up:
+        if "--json" not in args and "-o" not in args:
+            args.extend(["-o", "json"])
+    elif "--json" not in args:
         args.append("--json")
-    if app_up and "--no-color" not in args:
-        args.append("--no-color")
     env = dict(os.environ)
     env.pop("BASEHARBOR_PROVIDER_CHANGE_CONSENT", None)
     result = subprocess.run(args, env=env, capture_output=True, timeout=900)
@@ -318,6 +320,8 @@ def main():
                 break
             if previous_plan is None:
                 previous_plan = value["error"]["details"]
+                if app_up and previous_plan.get("target") != os.environ["BASEHARBOR_TARGET"]:
+                    break
                 print("isolated-demo-fixture: explicit current-plan stages and separate owned-data consent", file=sys.stderr)
             else:
                 try:
@@ -327,6 +331,14 @@ def main():
                 print("isolated-demo-fixture: confirm explicit current installation remainder after verified progress", file=sys.stderr)
             consent = next_consent
             env["BASEHARBOR_PROVIDER_CHANGE_CONSENT"] = json.dumps(consent)
+            bundled = re.fullmatch(
+                r"Review the current concrete provider impact plan and explicitly acknowledge "
+                r"its required stages; data deletion requires separate explicit consent\. "
+                r"Candidate: --confirm-candidate ([0-9a-f]{64})",
+                value["error"].get("next", ""),
+            )
+            if bundled:
+                args = set_candidate_confirmation(args, bundled.group(1))
 
         result = subprocess.run(args, env=env, capture_output=True, timeout=900)
     sys.stdout.buffer.write(result.stdout)

@@ -955,18 +955,10 @@ class ConsentTests(unittest.TestCase):
         # The fixture recognized the exact Core human error and returned success
         # directly (no re-run needed: a re-run would re-hit the gate).
         self.assertEqual(len(seen_args), 1)
-        self.assertEqual(seen_args[0], [str(binary), "app", "up", "demo", "--no-color"])
+        self.assertEqual(seen_args[0], [str(binary), "app", "up", "demo", "-o", "json"])
 
-    def test_app_apply_uses_pinned_plain_parser_and_current_provider_plan(self):
+    def test_app_up_uses_json_for_bundled_provider_plan_and_candidate(self):
         digest = "4" * 64
-        marker = (
-            "record deployment before mutation: candidate submission requires an "
-            "explicit operator/automation consent (--confirm-candidate); refusing to "
-            "record deployment state"
-        )
-        candidate = subprocess.CompletedProcess(
-            [], 1, b"", f"{marker}\n  Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n".encode()
-        )
         plan = {
             "version": "baseharbor.provider-impact/v1",
             "target": "demo-docker",
@@ -978,14 +970,20 @@ class ConsentTests(unittest.TestCase):
             "attention": "Achtung",
             "impacts": [{"operation": "add"}],
         }
-        provider_refusal = subprocess.CompletedProcess(
-            [], 1,
-            ("BaseHarbor · demo · dev\n" + fixture._PROVIDER_PLAN_HEADER
-             + json.dumps(plan, indent=2) + "\n").encode(),
-            fixture._PROVIDER_PLAN_REFUSAL.encode(),
-        )
-        success = subprocess.CompletedProcess([], 0, b"applied\n", b"")
-        replies = iter((candidate, provider_refusal, success))
+        provider_refusal = subprocess.CompletedProcess([], 1, b"", json.dumps({
+            "contract_version": "v1",
+            "error": {
+                "code": "approval_required",
+                "cause": "impact-confirmation-required",
+                "details": plan,
+                "next": (
+                    "Review the current concrete provider impact plan and explicitly acknowledge its required stages; "
+                    f"data deletion requires separate explicit consent. Candidate: --confirm-candidate {digest}"
+                ),
+            },
+        }).encode())
+        success = subprocess.CompletedProcess([], 0, b'{"ready":true}\n', b"")
+        replies = iter((provider_refusal, success))
         seen = []
 
         def run(args, **kwargs):
@@ -1018,12 +1016,11 @@ class ConsentTests(unittest.TestCase):
             finally:
                 os.chdir(original_cwd)
 
-        self.assertEqual(len(seen), 3)
-        self.assertEqual(seen[0][0], [str(binary), "app", "up", "demo", "--no-color"])
-        self.assertEqual(seen[1][0], [str(binary), "app", "up", "demo", "--no-color", "--confirm-candidate", digest])
-        self.assertEqual(seen[2][0], seen[1][0])
-        self.assertIsNone(seen[1][1])
-        self.assertEqual(json.loads(seen[2][1]), {
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0][0], [str(binary), "app", "up", "demo", "-o", "json"])
+        self.assertEqual(seen[1][0], [str(binary), "app", "up", "demo", "-o", "json", "--confirm-candidate", digest])
+        self.assertIsNone(seen[0][1])
+        self.assertEqual(json.loads(seen[1][1]), {
             "plan_id": "5" * 64, "first": True, "second": True, "delete_data": False,
         })
 
@@ -1102,7 +1099,7 @@ class ConsentTests(unittest.TestCase):
             finally:
                 os.chdir(original_cwd)
         self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0][0], [str(binary), "app", "up", "demo", "--no-color"])
+        self.assertEqual(seen[0][0], [str(binary), "app", "up", "demo", "-o", "json"])
         self.assertIsNone(seen[0][1])
 
     def test_immutable_noop_precedes_plan_text_consent(self):
