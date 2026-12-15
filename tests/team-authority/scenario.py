@@ -22,6 +22,7 @@ from client import Workstation, WorkstationCommandError, issue_invitation
 
 APP = 'team-authority-app'
 ENVIRONMENT = 'dev'
+APPLY_OPERATION = 'app.up'
 WORKLOAD = '''services:
   api:
     image: docker.io/library/python:3.13-alpine
@@ -134,7 +135,7 @@ def prepare_mutation(first, peer, app_id, original_revision, tight_memory):
         raise RuntimeError('The source change did not invalidate candidate approval')
     snapshot = current_snapshot(first)
     base = {'source_snapshot_digest': snapshot, 'skip_memory_preflight': tight_memory}
-    rejected = first.execute('app.up', APP, ENVIRONMENT, dict(base, confirm_candidate=stale), 'stale-approval-' + attempt)
+    rejected = first.execute(APPLY_OPERATION, APP, ENVIRONMENT, dict(base, confirm_candidate=stale), 'stale-approval-' + attempt)
     error = rejected.get('error') or {}
     if (rejected['state'] != 'failed' or 'candidate confirmation no longer matches the current submission' not in error.get('message', '')
             or attachment(peer, app_id, 'revision-after-stale-' + attempt)[1]['revision'] != original_revision):
@@ -155,7 +156,7 @@ def race_deployment(first, peer, deployment, app_id, original_revision, argument
         jobs = []
         try:
             for index, device in enumerate(enrolled):
-                jobs.append(pool.submit(device.execute, 'apply', APP, ENVIRONMENT, arguments,
+                jobs.append(pool.submit(device.execute, APPLY_OPERATION, APP, ENVIRONMENT, arguments,
                                         f'concurrent-{index}',
                                         after_admission=lambda _path, event=admitted[index]: event.set()))
             if not all(event.wait(timeout=5) for event in admitted):
@@ -206,7 +207,7 @@ def response_loss_and_replay(first, peer, app_id, previous_revision, target, tig
     consent = prepare_candidate(first)
     arguments = {'source_snapshot_digest': current_snapshot(first), 'confirm_candidate': consent,
                  'skip_memory_preflight': tight_memory}
-    location = first.execute('app.up', APP, ENVIRONMENT, arguments, attempt, lose_receipt=True,
+    location = first.execute(APPLY_OPERATION, APP, ENVIRONMENT, arguments, attempt, lose_receipt=True,
                              after_admission=first.wait_for_execution)
     status, original = first.request('GET', location)
     if status != 200 or original['state'] != 'succeeded' or not original.get('finished_at'):
@@ -227,7 +228,7 @@ def response_loss_and_replay(first, peer, app_id, previous_revision, target, tig
             raise TimeoutError('The original Core did not return after management restart')
         time.sleep(0.5)
     recovered = Workstation(first.binary, first.root, first.alias)
-    replay = recovered.execute('app.up', APP, ENVIRONMENT, arguments, attempt)
+    replay = recovered.execute(APPLY_OPERATION, APP, ENVIRONMENT, arguments, attempt)
     receipt_fields = ('execution_id', 'operation_id', 'actor', 'context', 'state', 'started_at', 'finished_at')
     if any(replay[field] != original[field] for field in receipt_fields):
         raise RuntimeError('The lost-response retry did not return the same durable execution')
