@@ -211,9 +211,14 @@ PY
   loki_dir="$XDG_DATA_HOME/baseharbor/targets/$BASEHARBOR_TARGET/providers/loki/shared"
   loki_port="$(awk -F= '$1=="BASEHARBOR_LOKI_PORT" { print $2 }' "$loki_dir/runtime.env")"
   test -n "$loki_port"
+  loki_tls="$loki_dir/service-access/runtime"
   curl -fsS \
-    --cacert "$loki_dir/service-access/pki/ca.pem" \
-    --get "https://127.0.0.1:$loki_port/loki/api/v1/query_range" \
+    --cacert "$loki_tls/ca.pem" \
+    --cert "$loki_tls/client-cert.pem" \
+    --key "$loki_tls/client-key.pem" \
+    --resolve "localhost:$loki_port:127.0.0.1" \
+    --header 'Host: localhost' \
+    --get "https://localhost:$loki_port/loki/api/v1/query_range" \
     --data-urlencode 'query={baseharbor_application="demo",baseharbor_environment="dev"} |= "recovery-marker-v0417"' \
     --data-urlencode 'limit=10' \
     > "$ARTIFACT_DIR/recovery-logs-after-restore.json"

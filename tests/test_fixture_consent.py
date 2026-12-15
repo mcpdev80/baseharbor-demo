@@ -53,6 +53,17 @@ class ConsentTests(unittest.TestCase):
         self.assertLess(authenticate, restore)
         self.assertLess(restore, runner.index('"$BAHA" app doctor', restore))
 
+    def test_backup_restore_queries_recovered_logs_with_managed_client_identity(self):
+        runner = (Path(__file__).parent / "backup-restore" / "run.sh").read_text()
+        start = runner.index('loki_tls="$loki_dir/service-access/runtime"')
+        end = runner.index('> "$ARTIFACT_DIR/recovery-logs-after-restore.json"', start)
+        query = runner[start:end]
+        self.assertIn('--cacert "$loki_tls/ca.pem"', query)
+        self.assertIn('--cert "$loki_tls/client-cert.pem"', query)
+        self.assertIn('--key "$loki_tls/client-key.pem"', query)
+        self.assertIn('--resolve "localhost:$loki_port:127.0.0.1"', query)
+        self.assertIn('recovery-marker-v0417', query)
+
     def test_policy_gate_uses_dev_environment_and_secret_safe_diagnostic(self):
         runner = (Path(__file__).parent / "policy" / "run.sh").read_text()
         test_idp = (Path(__file__).parent / "policy" / "operator-test-certificate.sh").read_text()
