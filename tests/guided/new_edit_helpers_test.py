@@ -57,7 +57,7 @@ class FixtureHelpersTest(unittest.TestCase):
                                         {"EXTRA": "value"})
         args, kwargs = run.call_args
         self.assertEqual(args[0], "new-edit-project-remove-apply")
-        self.assertEqual(args[1], [drive.BAHA, "app", "apply", "--confirm-candidate", digest])
+        self.assertEqual(args[1], [drive.BAHA, "app", "up", "--confirm-candidate", digest])
         self.assertEqual(kwargs["cwd"], project)
         self.assertEqual(kwargs["env"]["EXTRA"], "value")
         self.assertEqual(kwargs["env"]["BASEHARBOR_LOGS_ENABLED"], "false")

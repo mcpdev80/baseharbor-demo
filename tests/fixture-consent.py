@@ -87,7 +87,7 @@ def candidate_confirmation(value):
     prefix = "candidate submission requires an explicit operator/automation consent (--confirm-candidate)"
     message = error.get("message", "")
     direct_message = prefix + "; refusing to record deployment state"
-    # `baha up` reports the same fail-closed candidate refusal through two
+    # `baha app up` reports the same fail-closed candidate refusal through two
     # nested pre-mutation boundaries. Accept that exact wrapper as well as the
     # direct `app apply` form; do not accept arbitrary messages that merely
     # contain the candidate-consent phrase.
@@ -252,13 +252,14 @@ def main():
     args = sys.argv[1:]
     if not args or Path(args[0]).resolve() != Path(os.environ["BAHA"]).resolve():
         raise ValueError("only selected Core binary may acknowledge fixture plans")
-    # The pinned Core `app apply` parser accepts at most one optional NAME and
-    # has no JSON-output option. Appending --json there makes it the NAME.
-    app_apply = len(args) >= 3 and args[1:3] == ["app", "apply"]
-    if not app_apply and "--json" not in args:
+    # The human renderer summarizes the plan. JSON carries the exact typed
+    # challenge needed for a positive fixture to acknowledge its consequences.
+    app_up = args[1:3] == ["app", "up"]
+    if app_up:
+        if "--json" not in args and "-o" not in args:
+            args.extend(["-o", "json"])
+    elif "--json" not in args:
         args.append("--json")
-    if app_apply and "--no-color" not in args:
-        args.append("--no-color")
     env = dict(os.environ)
     env.pop("BASEHARBOR_PROVIDER_CHANGE_CONSENT", None)
     result = subprocess.run(args, env=env, capture_output=True, timeout=900)
@@ -319,6 +320,8 @@ def main():
                 break
             if previous_plan is None:
                 previous_plan = value["error"]["details"]
+                if app_up and previous_plan.get("target") != os.environ["BASEHARBOR_TARGET"]:
+                    break
                 print("isolated-demo-fixture: explicit current-plan stages and separate owned-data consent", file=sys.stderr)
             else:
                 try:
@@ -328,6 +331,14 @@ def main():
                 print("isolated-demo-fixture: confirm explicit current installation remainder after verified progress", file=sys.stderr)
             consent = next_consent
             env["BASEHARBOR_PROVIDER_CHANGE_CONSENT"] = json.dumps(consent)
+            bundled = re.fullmatch(
+                r"Review the current concrete provider impact plan and explicitly acknowledge "
+                r"its required stages; data deletion requires separate explicit consent\. "
+                r"Candidate: --confirm-candidate ([0-9a-f]{64})",
+                value["error"].get("next", ""),
+            )
+            if bundled:
+                args = set_candidate_confirmation(args, bundled.group(1))
 
         result = subprocess.run(args, env=env, capture_output=True, timeout=900)
     sys.stdout.buffer.write(result.stdout)

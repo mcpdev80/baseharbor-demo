@@ -27,7 +27,7 @@ if pathlib.Path(sys.argv[0]).name=='baha':
  if '--yes' in args:
   print('cleanup original failure',file=sys.stderr) if s.get('destroy_error') else None
   sys.exit(s.get('destroy_error',0))
- if args[:1]==['destroy']:
+ if args==['platform', 'destroy', '--json']:
   time.sleep(s.get('preview_delay', 0))
   if s.get('preview_hang'):
    child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'])
@@ -595,7 +595,7 @@ os.execv(sys.executable,[sys.executable,*args])
         self.assertIn('skip owner preparation and duplicate registered destroy after verified full-destroy',
                       result.stderr)
         calls = self.recorded()
-        self.assertFalse(any(row['program'] == 'baha' and row['args'][:1] == ['destroy']
+        self.assertFalse(any(row['program'] == 'baha' and row['args'] == ['platform', 'destroy', '--json']
                              for row in calls), calls)
         self.assertFalse(any(row['program'] == 'baha' and '--yes' in row['args']
                              for row in calls))
@@ -640,8 +640,7 @@ os.execv(sys.executable,[sys.executable,*args])
                                     for row in self.recorded()))
                 if state == 'preview-error':
                     self.assertTrue(any(row['program'] == 'baha'
-                                        and row['args'][:1] == ['destroy']
-                                        and '--json' in row['args']
+                                        and row['args'] == ['platform', 'destroy', '--json']
                                         for row in self.recorded()))
                     receipt = json.loads((self.artifacts / 'failure-runtime/cleanup-preparation/scope-result.json').read_text())
                     self.assertEqual('failure', receipt['outcome'])

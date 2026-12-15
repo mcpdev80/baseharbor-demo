@@ -23,7 +23,7 @@ object_code="$(curl -sS --cacert "$gateway_ca" --resolve "$api_host:$gateway_por
 if [ "$object_code" != "200" ]; then
   echo "Object Storage API returned HTTP $object_code" >&2
   cat "$ARTIFACT_DIR/object.json" >&2 || true
-  (cd "$DEMO_ROOT" && "$BAHA" status --verbose) > "$ARTIFACT_DIR/object-status.txt" 2>&1 || true
+  (cd "$DEMO_ROOT" && "$BAHA" app status --verbose) > "$ARTIFACT_DIR/object-status.txt" 2>&1 || true
   exit 1
 fi
 jq -e '.bucket|length>0' "$ARTIFACT_DIR/object.json" >/dev/null

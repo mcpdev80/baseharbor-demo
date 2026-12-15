@@ -5,7 +5,7 @@
 <h1 align="center">BaseHarbor Demo</h1>
 <p align="center"><strong>A normal application repository adopted through BaseHarbor's source-neutral workload model.</strong></p>
 
-This repository starts as an ordinary application repository: no committed `baseharbor.yaml`, no prepared BaseHarbor state and no provider-specific application contract. Its Compose `x-baseharbor` extension declares that the demo's management-login display uses the Target's OpenBao-managed development credentials; `baha app init` carries those sources into the generated app contract automatically.
+This repository starts as an ordinary application repository: no committed `baseharbor.yaml`, no prepared BaseHarbor state and no provider-specific application contract. Its Compose `x-baseharbor` extension declares that the demo's management-login display uses the Target's OpenBao-managed development credentials; `baha app setup init` carries those sources into the generated app contract automatically.
 
 ## BaseHarbor v0.4.27 candidate compatibility
 
@@ -22,7 +22,7 @@ login; SQL is no longer implicit. BaseHarbor generates application IDs during
 explicit initialization; neither authored YAML nor MCP clients supply an ID. The existing ordinary application and service
 binding paths remain the compatibility test, not a new application SDK.
 
-Use `baha app sql` and `baha app cache`. Remote runtime-node Targets use an
+Use `baha app data sql` and `baha app data cache`. Remote runtime-node Targets use an
 enrolled Node Connector; developer workstations connect directly to Core-hosted
 Docker and Podman Targets. Console uses the protected Core API. Native acceptance must
 prove Docker/rootless Podman lifecycle, backup/recovery and foreign ownership
@@ -35,9 +35,9 @@ Requirements: Linux, Docker or Podman, Git, and `baha` in `PATH`.
 From a pristine checkout:
 
 ```bash
-baha app inspect .
-baha app init
-baha up
+baha app setup inspect .
+baha app setup init
+baha app up
 ```
 
 That's the normal developer path.
@@ -49,11 +49,11 @@ baha target
 baha target -o json
 ```
 
-For explicit local targets, create and activate one before `baha up`, for example:
+For explicit local targets, create and activate one before `baha app up`, for example:
 
 ```bash
-baha target create laptop-docker --provider docker --access local-docker --reference local --scope default --default
-eval "$(baha target activate laptop-docker)"
+baha target new laptop-docker --runtime-provider docker --access local-docker --reference local --scope default --default
+eval "$(baha context use laptop-docker)"
 ```
 
 ### Optional shell integration
@@ -61,12 +61,12 @@ eval "$(baha target activate laptop-docker)"
 The normal demo does not require shell customization. If you want it afterwards:
 
 ```bash
-source <(baha completion bash)
-source <(baha shell-init bash)
-baha config prompt
+source <(baha system shell completion bash)
+source <(baha system shell init bash)
+baha system shell prompt
 ```
 
-`baha config prompt` opens the guided prompt wizard. Completion and prompt integration are optional developer conveniences and do not change Target identity or deployment ownership.
+`baha system shell prompt` opens the guided prompt wizard. Completion and prompt integration are optional developer conveniences and do not change Target identity or deployment ownership.
 
 - `inspect` shows what BaseHarbor detects without changing the repository.
 - `init` turns the detected application intent into `baseharbor.yaml`.
@@ -77,8 +77,8 @@ On the first run BaseHarbor can ask for required setup such as the OpenBao recov
 ## Check the application
 
 ```bash
-baha status
-baha doctor
+baha app status
+baha app doctor
 ```
 
 `status` shows the current application state. `doctor` verifies the application boundary and reports actionable problems.
@@ -107,31 +107,31 @@ After the main demo is READY:
 ```bash
 (
   cd companion-app
-  baha app inspect .
-  baha app init --quick
-  baha up --yes
-  baha doctor
+  baha app setup inspect .
+  baha app setup init --quick
+  baha app up --yes
+  baha app doctor
 )
 ```
 
-The companion application exposes `/healthz` and `/hello` through its canonical BaseHarbor development route. Use `baha status` from `companion-app/` to read the effective HTTPS URL and gateway port; the runtime may select a fallback host port when a preferred port is already occupied.
+The companion application exposes `/healthz` and `/hello` through its canonical BaseHarbor development route. Use `baha app status` from `companion-app/` to read the effective HTTPS URL and gateway port; the runtime may select a fallback host port when a preferred port is already occupied.
 
 Create the same directed connection used by the release acceptance suite:
 
 ```bash
-baha connect demo/demo-app companion-app/companion-app
-baha connections
+baha app connection add demo/demo-app companion-app/companion-app
+baha app connection list
 
 (
   cd companion-app
-  baha status
+  baha app status
 )
 ```
 
 Remove the connection again:
 
 ```bash
-baha disconnect demo/demo-app companion-app/companion-app
+baha app connection remove demo/demo-app companion-app/companion-app
 ```
 
 When you are finished with the second app:
@@ -139,7 +139,7 @@ When you are finished with the second app:
 ```bash
 (
   cd companion-app
-  baha app destroy --yes
+  baha app setup destroy --yes
 )
 ```
 
@@ -207,9 +207,9 @@ The application calls the issuer's standard `/.well-known/openid-configuration` 
 
 The guided demo keeps provider placement explicit and capability-first. Repository workload syntax stays outside the portable application contract: `baseharbor.yaml` contains only logical workload components.
 
-Availability stays equally small in portable intent: a global `ha: true|false` plus sparse per-component overrides where needed. Provider/runtime topology, replica/member identities and failure-domain mechanics remain BaseHarbor realization details. `baha status` and `baha doctor` report the resolved availability truth and fail closed when a selected realization cannot satisfy the requested guarantee. Management credentials, application-service credentials and internal machine identities remain separate ownership classes; the demo never receives provider-admin credentials as application bindings. The scanner may resolve an obviously dominant repository source without persisting extra metadata; `baseharbor.repository.yaml` is written only when an explicit source choice must be retained. Shared PostgreSQL and cache Valkey remain Target-owned with application-isolated resources; durable key-value, document-database and messaging capabilities are exercised through dedicated atomic provider gates so their heavier application-scoped providers do not inflate every guided run.
+Availability stays equally small in portable intent: a global `ha: true|false` plus sparse per-component overrides where needed. Provider/runtime topology, replica/member identities and failure-domain mechanics remain BaseHarbor realization details. `baha app status` and `baha app doctor` report the resolved availability truth and fail closed when a selected realization cannot satisfy the requested guarantee. Management credentials, application-service credentials and internal machine identities remain separate ownership classes; the demo never receives provider-admin credentials as application bindings. The scanner may resolve an obviously dominant repository source without persisting extra metadata; `baseharbor.repository.yaml` is written only when an explicit source choice must be retained. Shared PostgreSQL and cache Valkey remain Target-owned with application-isolated resources; durable key-value, document-database and messaging capabilities are exercised through dedicated atomic provider gates so their heavier application-scoped providers do not inflate every guided run.
 
-The guided demo also selects the optional management surfaces. In local dev, `baha status` reports their HTTPS URLs and semantic purpose:
+The guided demo also selects the optional management surfaces. In local dev, `baha app status` reports their HTTPS URLs and semantic purpose:
 
 - PostgreSQL -> pgAdmin
 - cache -> Redis Commander
@@ -236,22 +236,22 @@ https://secrets.baha.localhost
 https://metrics.baha.localhost
 ```
 
-Random loopback ports remain runtime implementation detail. The domain can be inspected or changed with `baha dev domain [DOMAIN]`.
+Random loopback ports remain runtime implementation detail. The domain can be inspected or changed with `baha system domain [DOMAIN]`.
 
-Selected development management surfaces reuse one Target- and environment-scoped developer login. The default username is `developer`, but it is only a default: set another username explicitly with `baha dev credentials --username USER`. The credential is reused by later shared management surfaces in the same Target/environment. The password is revealed only through the explicit `baha dev credentials` command and is never included in normal status, doctor or acceptance evidence.
+Selected development management surfaces reuse one Target- and environment-scoped developer login. The default username is `developer`, but it is only a default: set another username explicitly with `baha system credentials --username USER`. The credential is reused by later shared management surfaces in the same Target/environment. The password is revealed only through the explicit `baha system credentials` command and is never included in normal status, doctor or acceptance evidence.
 
 ## Backup and restore
 
 Interactive backup:
 
 ```bash
-baha app backup
+baha app data backup
 ```
 
 Restore the created archive:
 
 ```bash
-baha app restore ./<backup>.bhbackup
+baha app data restore ./<backup>.bhbackup
 ```
 
 BaseHarbor encrypts the recovery unit, verifies it before restore and only reports success after the restored application is healthy again.
@@ -269,13 +269,13 @@ baha app down
 Bring it back:
 
 ```bash
-baha up
+baha app up
 ```
 
 Remove the managed application resources:
 
 ```bash
-baha app destroy --yes
+baha app setup destroy --yes
 ```
 
 The repository-owned Compose files stay untouched.
@@ -283,8 +283,8 @@ The repository-owned Compose files stay untouched.
 To intentionally remove the complete BaseHarbor-managed installation state across all Targets while preserving application source repositories:
 
 ```bash
-baha destroy --all
-baha destroy --all --yes
+baha platform destroy
+baha platform destroy --yes
 ```
 
 Without `--yes`, interactive use requires confirmation. The full acceptance suite exercises this cleanup as its final destructive gate.

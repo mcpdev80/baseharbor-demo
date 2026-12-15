@@ -8,7 +8,6 @@ import subprocess
 import sys
 import struct
 import termios
-import tempfile
 import time
 from pathlib import Path
 
@@ -34,46 +33,20 @@ class Rule:
         return self.response
 
 def binary_supports_confirm_candidate(argv):
-    """Feature detection: does the Core 'up' binary expose --confirm-candidate?
-
-    Backward-compat guard: pinned Core that predates the candidate-consent
-    surface has no such flag and fails with 'unknown option --confirm-candidate';
-    a re-run with the flag would crash there, so we must never supply it for
-    such a binary. We probe behaviorally rather than by --help, because the
-    flag is parsed manually and is intentionally absent from the usage listing.
-
-    Fail-closed by design (review-128a finding 2): support is only *affirmed*
-    on a positive, unambiguous signal — the literal `unknown option
-    --confirm-candidate` rejection string being ABSENT, i.e. the binary parsed
-    the flag and proceeded past it. Every other probe outcome (missing/broken
-    binary, timeout, an early/unknown error message, a non-zero exit) is treated
-    as an inconclusive probe and never re-run `up` with the flag. The probe
-    deliberately omits the digest and invokes the actual `up` subcommand, so a
-    supported parser returns its specific "requires DIGEST" usage error before
-    any application lifecycle or provider mutation can run. A timeout is NOT
-    evidence of support — a missing or hanging binary times out equally.
-    """
-    probe_dir = None
+    """Check that canonical app up advertises the exact consent option."""
     try:
-        probe_dir = tempfile.mkdtemp(prefix="confirm-candidate-probe-")
         proc = subprocess.run(
-            [*argv, "up", "--confirm-candidate"],
-            cwd=probe_dir,
+            [*argv, "--help"],
             capture_output=True,
             text=True,
             timeout=20,
         )
-        output = (proc.stdout + proc.stderr).replace("\r", "")
     except (OSError, subprocess.TimeoutExpired):
-        # Missing/broken binary, permission error, or a hang. None of these is a
-        # positive support signal: fail closed, do not re-run with the flag.
         return False
-    # Positive, unambiguous signal: the parser recognized the option and
-    # rejected the missing value before entering any lifecycle operation.
-    return (
-        proc.returncode != 0
-        and "--confirm-candidate requires DIGEST" in output
-        and "unknown option --confirm-candidate" not in output
+
+    usage_line = r"^\s*baha app up\b[^\r\n]*\[--confirm-candidate <digest>\]"
+    return proc.returncode == 0 and not proc.stderr.strip() and bool(
+        re.search(usage_line, ANSI_ESCAPE.sub("", proc.stdout), re.M)
     )
 
 
@@ -527,7 +500,7 @@ up_rules = [
     Rule(r"READY\s+application and requested infrastructure verified\s*$", "", repeat=False, optional=False),
 ]
 
-def run_guided_consent_flow(argv, rules):
+def run_guided_consent_flow(binary, rules):
     """Drive the real production guided candidate-consent flow.
 
     This is the single production decision path: the first ``up`` run in capture
@@ -540,8 +513,8 @@ def run_guided_consent_flow(argv, rules):
 
     The test imports this module and calls THIS function with fake cores so the
     four counter-probes and both success paths are measured against the production
-    path itself, not against a test-local copy of ``up_rules``. ``argv`` is the
-    process argument vector (e.g. ``[BAHA, "--verbose", "up"]``); ``rules`` is the
+    path itself, not against a test-local copy of ``up_rules``. ``binary`` is the
+    path to the candidate executable. ``rules`` is the
     production set ``drive.up_rules`` (imported, not copied).
 
     Returns a dict with the terminal outcome keys used by the test:
@@ -554,7 +527,7 @@ def run_guided_consent_flow(argv, rules):
         a foreign error never reaches a second run is enforced by this path.
     Raises RuntimeError on a fail-closed abort.
     """
-    argv = list(argv)
+    argv = [binary, "--verbose", "app", "up"]
     # Rule objects are stateful within one PTY session. This flow performs two
     # separate `up` processes when candidate consent is required, so each
     # process must be allowed to answer its own prompts independently.
@@ -562,7 +535,7 @@ def run_guided_consent_flow(argv, rules):
         rule.used = 0
     first_rc, first_buffer = run_tty(
         "guided-up",
-        [*argv[:1], "--verbose", "up"],
+        argv,
         rules,
         timeout=600,
         no_output_timeout=120,
@@ -638,7 +611,7 @@ def run_guided_consent_flow(argv, rules):
         # submission; a supported binary reaches READY here.
         for rule in rules:
             rule.used = 0
-        second_argv = [*argv[:1], "--verbose", "up", "--confirm-candidate", confirm_hash]
+        second_argv = [*argv, "--confirm-candidate", confirm_hash]
         second_rc = run_tty(
             "guided-up-consented",
             second_argv,
@@ -667,9 +640,9 @@ def run_guided_consent_flow(argv, rules):
 
 if __name__ == "__main__":
     print("[phase] guided init: interactive capability selection", flush=True)
-    run_tty("guided-init", [BAHA, "init"], init_rules, no_output_timeout=120)
+    run_tty("guided-init", [BAHA, "app", "setup", "init"], init_rules, no_output_timeout=120)
 
-    result = run_guided_consent_flow([BAHA], up_rules)
+    result = run_guided_consent_flow(BAHA, up_rules)
     if result["outcome"] == "abort":
         reason = (
             f"hash={result.get('consent_hash_captured', False)}, "

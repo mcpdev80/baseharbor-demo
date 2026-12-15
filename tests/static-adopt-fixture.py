@@ -9,7 +9,7 @@ import sys
 
 baha, repository, name, component, output = sys.argv[1:]
 repository = pathlib.Path(repository).resolve()
-process = subprocess.Popen([baha, "mcp", "serve"], cwd=repository,
+process = subprocess.Popen([baha, "system", "mcp", "serve"], cwd=repository,
                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, text=True, bufsize=1)
 selector = selectors.DefaultSelector()
@@ -46,7 +46,7 @@ try:
     process.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
     process.stdin.flush()
     tools = call(2, "tools/list", {})["tools"]
-    tool = next(tool for tool in tools if tool["name"] == "baseharbor.app.adopt")
+    tool = next(tool for tool in tools if tool["name"] == "baseharbor.app.setup.init")
     intent = empty_value(tool["inputSchema"]["properties"]["intent"])
     intent.update(Version=1, Name=name, Environment="dev")
     intent["Workload"] = {"Components": [component]}

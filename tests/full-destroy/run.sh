@@ -25,7 +25,7 @@ if [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then
   fi
 fi
 
-run_consented "$BAHA" destroy --all --yes | tee "$ARTIFACT_DIR/full-destroy.txt"
+run_consented "$BAHA" platform destroy --yes | tee "$ARTIFACT_DIR/full-destroy.txt"
 
 jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recovery" \
   --arg recovery_contract "${BASEHARBOR_SOURCE_REF:+preserve}" \

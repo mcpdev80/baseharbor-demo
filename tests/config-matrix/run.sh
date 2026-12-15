@@ -24,7 +24,7 @@ trap cleanup_matrix EXIT
 # control plane using the same isolated project-root convention as
 # tests/core-bootstrap.sh. Keep its root under RUNNER_TEMP and bind both
 # commands to that exact root; the matrix root remains separate and outside
-# each application repository so `baha up` does not read the Demo Compose
+# each application repository so `baha app up` does not read the Demo Compose
 # source as an application. The static contract suite remains mutation-free and
 # is qualified separately.
 if [ -z "${DEMO_SUITE:-}" ]; then
@@ -32,11 +32,11 @@ if [ -z "${DEMO_SUITE:-}" ]; then
   (
     cd "$bootstrap_root"
     export BASEHARBOR_DEMO_ALLOWED_PROJECT_ROOT="$bootstrap_root"
-    if ! run_consented "$BAHA" up --yes >"$ARTIFACT_DIR/core-bootstrap-up.txt" 2>&1; then
+    if ! run_consented "$BAHA" platform local up --yes >"$ARTIFACT_DIR/core-bootstrap-up.txt" 2>&1; then
       cat "$ARTIFACT_DIR/core-bootstrap-up.txt" >&2
       exit 1
     fi
-    "$BAHA" doctor >"$ARTIFACT_DIR/core-bootstrap-doctor.txt"
+    "$BAHA" platform local doctor >"$ARTIFACT_DIR/core-bootstrap-doctor.txt"
     grep -q '^READY' "$ARTIFACT_DIR/core-bootstrap-doctor.txt" # READY gate
   )
 fi
@@ -60,12 +60,12 @@ run_runtime_case() {
     export DEMO_HTTP_PORT="$port"
 
     manifest_before="$(sha256sum baseharbor.yaml | awk '{print $1}')"
-    "$BAHA" app init --quick --json >"$ARTIFACT_DIR/config-matrix-$case_id-init.json"
+    "$BAHA" app setup init --quick --json >"$ARTIFACT_DIR/config-matrix-$case_id-init.json"
     test "$manifest_before" = "$(sha256sum baseharbor.yaml | awk '{print $1}')"
     # Source init is read-only. The first acknowledged apply materializes the
     # selected providers; its internal preflight still precedes mutation. The
     # public preflight can then verify real OpenBao/secret prerequisites.
-    if ! run_consented "$BAHA" up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-up.txt" 2>&1; then
+    if ! run_consented "$BAHA" app up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-up.txt" 2>&1; then
       cat "$ARTIFACT_DIR/config-matrix-$case_id-up.txt" >&2
       return 1
     fi
@@ -73,9 +73,9 @@ run_runtime_case() {
       cat "$ARTIFACT_DIR/config-matrix-$case_id-preflight.txt" >&2
       return 1
     fi
-    "$BAHA" status -o json >"$ARTIFACT_DIR/config-matrix-$case_id-status.json"
-    "$BAHA" doctor >"$ARTIFACT_DIR/config-matrix-$case_id-doctor.txt"
-    "$BAHA" app env --format json >"$ARTIFACT_DIR/config-matrix-$case_id-env.json"
+    "$BAHA" app status -o json >"$ARTIFACT_DIR/config-matrix-$case_id-status.json"
+    "$BAHA" app doctor >"$ARTIFACT_DIR/config-matrix-$case_id-doctor.txt"
+    "$BAHA" app data env --format json >"$ARTIFACT_DIR/config-matrix-$case_id-env.json"
 
     jq -e '.state == "running"' "$ARTIFACT_DIR/config-matrix-$case_id-status.json" >/dev/null
     grep -q '^READY' "$ARTIFACT_DIR/config-matrix-$case_id-doctor.txt"
@@ -118,10 +118,10 @@ run_runtime_case() {
     esac
 
     run_consented "$BAHA" app down >"$ARTIFACT_DIR/config-matrix-$case_id-down.txt"
-    run_consented "$BAHA" up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-reup.txt"
-    "$BAHA" doctor >"$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
+    run_consented "$BAHA" app up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-reup.txt"
+    "$BAHA" app doctor >"$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
     grep -q '^READY' "$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
-    run_consented "$BAHA" app destroy --yes --full-reset >"$ARTIFACT_DIR/config-matrix-$case_id-destroy.txt"
+    run_consented "$BAHA" app setup destroy --yes >"$ARTIFACT_DIR/config-matrix-$case_id-destroy.txt"
   )
 
   assert_no_secret_leak "$ARTIFACT_DIR/config-matrix-$case_id-status.json"

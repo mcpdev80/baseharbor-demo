@@ -14,8 +14,8 @@ export XDG_CACHE_HOME="$fixture_root/xdg/cache"
 export BASEHARBOR_TARGET="shell-ux-static"
 export BASEHARBOR_INSTALL_DIR="${BASEHARBOR_INSTALL_DIR:-$(dirname "$BAHA")}"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
-"$BAHA" target create "$BASEHARBOR_TARGET" \
-  --provider docker \
+"$BAHA" target new "$BASEHARBOR_TARGET" \
+  --runtime-provider docker \
   --access local-docker \
   --reference local \
   --scope default \
@@ -34,19 +34,19 @@ prompt_config_file="$ARTIFACT_DIR/prompt-config.txt"
 prompt_file="$ARTIFACT_DIR/prompt.txt"
 completion_probe_file="$ARTIFACT_DIR/completion-probe.txt"
 
-"$BAHA" completion bash > "$completion_file"
+"$BAHA" system shell completion bash > "$completion_file"
 grep -q '_baha_completion()' "$completion_file"
 grep -q 'complete -o default -F _baha_completion baha' "$completion_file"
 
-"$BAHA" shell-init bash > "$shell_init_file"
+"$BAHA" system shell init bash > "$shell_init_file"
 grep -q 'baha_target_activate()' "$shell_init_file"
 grep -q '_baha_prompt_command()' "$shell_init_file"
 
-"$BAHA" config prompt   --enable   --preset compact   --position before-path   --environment always   --show-application   --text-only > "$prompt_config_file"
+"$BAHA" system shell prompt   --enable   --preset compact   --position before-path   --environment always   --show-application   --text-only > "$prompt_config_file"
 
 (
   cd "$fixture_repository"
-  "$BAHA" prompt --plain > "$prompt_file"
+  "$BAHA" system shell render-prompt --plain > "$prompt_file"
 )
 
 grep -q "$BASEHARBOR_TARGET" "$prompt_file"

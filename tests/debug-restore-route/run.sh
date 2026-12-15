@@ -17,20 +17,20 @@ mkdir -p "$ARTIFACT_DIR"
 bash "$DEMO_ROOT/scripts/install-baseharbor.sh" >"$ARTIFACT_DIR/install.txt" 2>&1
 BAHA="$BASEHARBOR_INSTALL_DIR/baha"
 
-"$BAHA" target create "$BASEHARBOR_TARGET" --provider "$BASEHARBOR_TEST_RUNTIME" --access "local-$BASEHARBOR_TEST_RUNTIME" --reference local --scope default --default >/dev/null
+"$BAHA" target new "$BASEHARBOR_TARGET" --runtime-provider "$BASEHARBOR_TEST_RUNTIME" --access "local-$BASEHARBOR_TEST_RUNTIME" --reference local --scope default --default >/dev/null
 
 cleanup() {
   set +e
-  timeout 45s "$BAHA" destroy --all --yes >/dev/null 2>&1 || true
+  timeout 45s "$BAHA" platform destroy --yes >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 rm -rf "$DEMO_ROOT/.baseharbor" "$DEMO_ROOT/baseharbor.yaml" "$DEMO_ROOT/baseharbor.repository.yaml"
 (
   cd "$DEMO_ROOT"
-  "$BAHA" app init demo --environment dev --workload-source compose:tests/debug-restore-route/compose.yaml --workload-component debug-app
-  "$BAHA" app init --tls local --yes
-  timeout 180s "$BAHA" --verbose up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
+  "$BAHA" app setup init demo --environment dev --workload-source compose:tests/debug-restore-route/compose.yaml --workload-component debug-app
+  "$BAHA" app setup init --tls local --yes
+  timeout 180s "$BAHA" --verbose app up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
 )
 
 gateway_ca="$XDG_DATA_HOME/baseharbor/targets/$BASEHARBOR_TARGET/developer-access/dev/gateway/runtime/ca.pem"
@@ -49,9 +49,9 @@ printf '%s' 'debug-restore-password' >"$ARTIFACT_DIR/backup.pass"
 chmod 600 "$ARTIFACT_DIR/backup.pass"
 (
   cd "$DEMO_ROOT"
-  timeout 180s "$BAHA" app backup --password-file "$ARTIFACT_DIR/backup.pass" --output "$ARTIFACT_DIR/debug.bhbackup" >"$ARTIFACT_DIR/backup.txt" 2>&1
-  timeout 120s "$BAHA" app destroy --yes >"$ARTIFACT_DIR/destroy.txt" 2>&1
-  timeout 240s "$BAHA" app restore "$ARTIFACT_DIR/debug.bhbackup" --password-file "$ARTIFACT_DIR/backup.pass" >"$ARTIFACT_DIR/restore.txt" 2>&1
+  timeout 180s "$BAHA" app data backup --password-file "$ARTIFACT_DIR/backup.pass" --output "$ARTIFACT_DIR/debug.bhbackup" >"$ARTIFACT_DIR/backup.txt" 2>&1
+  timeout 120s "$BAHA" app setup destroy --yes >"$ARTIFACT_DIR/destroy.txt" 2>&1
+  timeout 240s "$BAHA" app data restore "$ARTIFACT_DIR/debug.bhbackup" --password-file "$ARTIFACT_DIR/backup.pass" >"$ARTIFACT_DIR/restore.txt" 2>&1
 )
 
 podman ps --format '{{.ID}} {{.Names}} {{.Status}}' >"$ARTIFACT_DIR/podman-ps.txt" 2>&1 || true

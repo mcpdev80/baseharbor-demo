@@ -60,14 +60,14 @@ def write_fake_core(lines, exit_code, delay=0.6, final_delay=None):
     lines_repr = ", ".join(repr(line) for line in lines)
     with os.fdopen(fd, "w") as fh:
         fh.write("#!/usr/bin/env python3\nimport sys, time, os\n")
-        # The production feature probe invokes ``up --confirm-candidate`` with
-        # no digest. A supported Core rejects this parse-only call with its
-        # specific missing-DIGEST message, before any mutation. Simulate that
-        # positive parser signal; the real second up has a digest and follows
-        # the interactive prompts + READY path below.
-        fh.write('if "--confirm-candidate" in sys.argv and sys.argv[-1] == "--confirm-candidate":\n')
-        fh.write('    sys.stderr.write("Error: --confirm-candidate requires DIGEST\\n")\n')
+        fh.write('if sys.argv[1:4] != ["--verbose", "app", "up"]:\n')
+        fh.write('    sys.stderr.write("Error: unexpected guided command path\\n")\n')
         fh.write('    sys.exit(2)\n')
+        # Match the canonical help exposed by Core. Only the exact digest
+        # on the following interactive invocation can grant consent.
+        fh.write('if sys.argv[-1] == "--help":\n')
+        fh.write('    print("Usage:\\n  baha app up [NAME] [--confirm-candidate <digest>]")\n')
+        fh.write('    sys.exit(0)\n')
         # The production flow runs the SAME core argv twice (first `up`, then
         # `up --confirm-candidate`). A real Core reaches READY on the second run
         # after the digest is supplied, so the fake core is stateful: the first
@@ -115,7 +115,7 @@ def run_capture(name, core_path, rules, exit_code, timeout=30):
     """
     os.environ["ARTIFACT_DIR"] = tempfile.mkdtemp(prefix="consent-harness-")
     return drive.run_tty(
-        name, [core_path, "payload"], rules,
+        name, [core_path, "--verbose", "app", "up"], rules,
         timeout=timeout, no_output_timeout=10, capture=True,
     )
 
@@ -129,7 +129,7 @@ def flow_first(core_path, exit_code, timeout=30):
     non-zero exit with incomplete non-optional coverage).
     """
     return drive.run_guided_consent_flow(
-        [core_path], drive.up_rules,
+        core_path, drive.up_rules,
     )
 
 
@@ -142,7 +142,7 @@ def flow_abort_then_second(core_path, exit_code, timeout=30):
     RuntimeError on a fail-closed abort.
     """
     result = drive.run_guided_consent_flow(
-        [core_path], drive.up_rules,
+        core_path, drive.up_rules,
     )
     return result
 
@@ -155,11 +155,27 @@ def flow_ready(core_path, exit_code, timeout=30):
     Raises RuntimeError on a fail-closed abort.
     """
     return drive.run_guided_consent_flow(
-        [core_path], drive.up_rules,
+        core_path, drive.up_rules,
     )
 
 
 class ConsentCaptureRegression(unittest.TestCase):
+    def test_feature_probe_requires_successful_canonical_usage(self):
+        argv = ["baha", "--verbose", "app", "up"]
+        supported = "Usage:\n  baha app up [NAME] [--confirm-candidate <digest>]\n"
+        for output, stderr, status, expected in (
+            (supported, "", 0, True),
+            ("Usage:\n  baha up [--confirm-candidate <digest>]\n", "", 0, False),
+            ("Core requires --confirm-candidate <digest>", "", 0, False),
+            (supported, "unrelated error", 0, False),
+            (supported, "", 1, False),
+        ):
+            with self.subTest(output=output, stderr=stderr, status=status):
+                fake = SimpleNamespace(stdout=output, stderr=stderr, returncode=status)
+                with mock.patch.object(drive.subprocess, "run", return_value=fake) as run:
+                    self.assertEqual(expected, drive.binary_supports_confirm_candidate(argv))
+                self.assertEqual([*argv, "--help"], run.call_args.args[0])
+
     def test_edit_add_provider_selection_advances_with_line_enter(self):
         instance = "postgresql/application/fixture/dev/default"
         with mock.patch("new_edit.state_snapshot", return_value={}), \
@@ -460,7 +476,7 @@ class ConsentCaptureRegression(unittest.TestCase):
                 "BASEHARBOR_PROVIDER_POSTGRESQL_SCOPE": "application"})
         run_tty.assert_called_once()
         argv = run_tty.call_args.args[1]
-        self.assertEqual([new_edit.BAHA, "app", "apply", "--confirm-candidate", digest], argv)
+        self.assertEqual([new_edit.BAHA, "app", "up", "--confirm-candidate", digest], argv)
         rules = run_tty.call_args.args[2]
         self.assertTrue(any(
             rule.pattern.pattern.startswith("(?:Confirm the displayed provider changes")
