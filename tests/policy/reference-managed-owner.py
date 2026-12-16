@@ -10,6 +10,7 @@ import select
 import socket
 import ssl
 import subprocess
+import tempfile
 import time
 from html.parser import HTMLParser
 from http.cookiejar import CookieJar
@@ -42,16 +43,22 @@ class LoginPage(HTMLParser):
 
 
 class LocalRedirects(HTTPRedirectHandler):
-    def __init__(self, issuer, callback):
+    def __init__(self, issuer, callback, code_file=None):
         self.issuer = issuer
         self.callback = callback
+        self.code_file = code_file
 
     def redirect_request(self, req, fp, code, msg, headers, new_url):
         target = urlsplit(new_url)
-        if (target.scheme, target.netloc) != (self.issuer.scheme, self.issuer.netloc) and (
-            target.scheme, target.netloc, target.path
-        ) != (self.callback.scheme, self.callback.netloc, self.callback.path):
+        is_callback = (target.scheme, target.netloc, target.path) == (
+            self.callback.scheme, self.callback.netloc, self.callback.path
+        )
+        if not is_callback and (target.scheme, target.netloc) != (self.issuer.scheme, self.issuer.netloc):
             raise EnrollmentError("verified-redirect-origin")
+        if is_callback and self.code_file is not None:
+            fp.close()
+            write_private_callback(self.code_file, new_url)
+            raise CodeFileDelivered()
         return super().redirect_request(req, fp, code, msg, headers, new_url)
 
 
@@ -70,6 +77,17 @@ class EnrollmentError(RuntimeError):
 
 class KeycloakSessionError(EnrollmentError):
     """The verified issuer rejected the fixture owner's authentication form."""
+
+
+class CodeFileDelivered(Exception):
+    """The browser reached the expected redirect and supplied its URL privately."""
+
+
+def write_private_callback(path, callback):
+    pending = path.with_suffix(".tmp")
+    with os.fdopen(os.open(pending, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as stream:
+        stream.write(callback + "\n")
+    pending.replace(path)
 
 
 def wait_for(master, buffer, pattern, phase, seconds=PROMPT_TIMEOUT):
@@ -178,7 +196,7 @@ def submit_web_flow(client, url, origin, callback, username, password, register,
             raise EnrollmentError("operator-callback-missing")
 
 
-def complete_web_flow(url, trust, username, password, register, expected_issuer=""):
+def complete_web_flow(url, trust, username, password, register, expected_issuer="", code_file=None):
     origin = urlsplit(url)
     callback = urlsplit(parse_qs(origin.query)["redirect_uri"][0])
     if origin.scheme != "https" or not origin.hostname.endswith(".localhost"):
@@ -203,10 +221,13 @@ def complete_web_flow(url, trust, username, password, register, expected_issuer=
     try:
         tls = ssl.create_default_context(cafile=str(trust))
         client = build_opener(
-            ProxyHandler({}), HTTPCookieProcessor(CookieJar()), LocalRedirects(origin, callback),
+            ProxyHandler({}), HTTPCookieProcessor(CookieJar()), LocalRedirects(origin, callback, code_file),
             HTTPSHandler(context=tls),
         )
-        submit_web_flow(client, url, origin, callback, username, password, register, renewal_form)
+        try:
+            submit_web_flow(client, url, origin, callback, username, password, register, renewal_form)
+        except CodeFileDelivered:
+            return
     finally:
         socket.getaddrinfo = resolve
 
@@ -235,19 +256,33 @@ def verified_managed_identity(binary, target):
     return {"issuer": issuer, "subject": subject}
 
 
-def authenticate_owner(command, trust, username, password, register, expected_issuer):
+def authenticate_owner(command, trust, username, password, register, expected_issuer, code_file=None, reject_state=False):
     master, slave = pty.openpty()
     try:
         try:
-            process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM="dumb"))
+            process = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL if code_file else slave,
+                stdout=slave, stderr=slave, env=dict(os.environ, TERM="dumb"),
+            )
         finally:
             os.close(slave)
 
         try:
             output = bytearray()
-            url = get_authorization_url(master, output)
+            if code_file:
+                wait = PROVIDER_TIMEOUT if register else PROMPT_TIMEOUT
+                url = wait_for(master, output, AUTHORIZATION_URL, "headless-authorization-url", wait).group(1).decode()
+            else:
+                url = get_authorization_url(master, output)
+            if reject_state:
+                callback = parse_qs(urlsplit(url).query)["redirect_uri"][0]
+                write_private_callback(code_file, callback + "?state=wrong-fixture-state&code=unused")
+                wait_for(master, output, rb"callback does not match the live login", "headless-state-rejection")
+                if process.wait(timeout=12) == 0:
+                    raise EnrollmentError("headless-state-was-accepted")
+                return
             try:
-                complete_web_flow(url, trust, username, password, register, expected_issuer)
+                complete_web_flow(url, trust, username, password, register, expected_issuer, code_file)
             except EnrollmentError:
                 raise
             except Exception as exc:
@@ -267,6 +302,16 @@ def authenticate_owner(command, trust, username, password, register, expected_is
                     process.wait()
     finally:
         os.close(master)
+
+
+def authenticate_fixture_owner(command, trust, username, password, register, expected_issuer, fixture, headless, reject_state=False):
+    if not headless:
+        authenticate_owner(command, trust, username, password, register, expected_issuer)
+        return
+    with tempfile.TemporaryDirectory(prefix="operator-callback.", dir=fixture) as directory:
+        code_file = Path(directory) / "callback"
+        args = [*command, "--no-input", "--auth-code-file", str(code_file)]
+        authenticate_owner(args, trust, username, password, register, expected_issuer, code_file, reject_state)
 
 
 def main():
@@ -290,6 +335,10 @@ def main():
         username = "demo-owner-" + secrets.token_hex(4)
         password = secrets.token_urlsafe(27) + "!Aa3"
         command = [binary, "access", "tenant", "init", "-e", "dev", "--no-browser"]
+        help_result = subprocess.run([binary, "access", "tenant", "init", "--help"], capture_output=True, timeout=12, check=True)
+        headless = b"--configure-managed-keycloak" in help_result.stdout
+        if headless:
+            command.append("--configure-managed-keycloak")
     else:
         account = json.loads(credentials.read_text())
         expected_identity = account["identity"]
@@ -299,25 +348,33 @@ def main():
                 raise EnrollmentError("verified-operator-mismatch")
             return
         username, password = account["username"], account["password"]
+        headless = account.get("headless", False)
         command = [binary, "access", "login", "-e", "dev", "--no-browser"]
 
     expected_issuer = expected_identity["issuer"] if expected_identity else ""
+    if args.fresh and headless:
+        authenticate_fixture_owner(command, trust, username, password, True, expected_issuer, fixture, headless, reject_state=True)
+        if verified_managed_identity(binary, target) is not None:
+            raise EnrollmentError("headless-state-created-session")
+        print("Verified rejection of a mismatched headless PKCE callback", flush=True)
     try:
-        authenticate_owner(command, trust, username, password, args.fresh, expected_issuer)
+        authenticate_fixture_owner(command, trust, username, password, args.fresh, expected_issuer, fixture, headless)
     except KeycloakSessionError:
         if args.fresh:
             raise
         print("Restarting managed Demo login with a new CLI challenge after the verified issuer rejected the form", flush=True)
-        authenticate_owner(command, trust, username, password, False, expected_issuer)
+        authenticate_fixture_owner(command, trust, username, password, False, expected_issuer, fixture, headless)
     identity = verified_managed_identity(binary, target)
     if identity is None or (expected_identity is not None and identity != expected_identity):
         raise EnrollmentError("verified-operator-mismatch")
     if args.fresh:
         pending = credentials.with_suffix(".tmp")
         with os.fdopen(os.open(pending, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as stream:
-            json.dump({"username": username, "password": password, "identity": identity}, stream)
+            json.dump({"username": username, "password": password, "identity": identity, "headless": headless}, stream)
         pending.replace(credentials)
     print("Verified the managed Demo operator")
+    if headless:
+        print("Verified managed Demo PKCE via the delayed private callback file", flush=True)
 
 
 if __name__ == "__main__":
