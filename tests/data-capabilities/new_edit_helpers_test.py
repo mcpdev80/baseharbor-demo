@@ -215,10 +215,13 @@ class NewCreateOnlyPromptRegressionTest(unittest.TestCase):
                 (parent / "new-only").mkdir()
 
             with patch.object(guided, "state_snapshot", return_value={}), \
+                 patch.object(guided, "renew_managed_owner") as renew, \
                  patch.object(guided, "run_tty", side_effect=run_tty), \
                  patch.object(guided, "footprint", return_value={"requirements": [], "complete": True}):
                 project = guided.new_application(parent, "new-only", mode="create-only", native=False)
 
+            renew.assert_called_once()
+            self.assertIs(renew.call_args.kwargs["refresh"], True)
             self.assertEqual(observed["name"], "new-edit-new-only")
             self.assertEqual(project, parent / "new-only")
 
@@ -272,13 +275,13 @@ No SQL, identity service, secrets service or management stack is mandatory.
             def run_tty(name, argv, rules, **kwargs):
                 rejection = next(rule for rule in rules if "could not build read-only decision preview" in rule.pattern.pattern)
                 observed["name"] = name
-                with self.assertRaisesRegex(RuntimeError, "preview was unexpectedly rejected"):
-                    rejection.callback(None, "could not build read-only decision preview: application proposal plan: application machine: denied")
+                rejection.callback(None, "could not build read-only decision preview: application proposal plan: application machine: denied")
 
             with patch.object(guided, "state_snapshot", return_value={}), \
                  patch.object(guided, "run_tty", side_effect=run_tty), \
                  patch.object(guided, "footprint", return_value={}):
-                guided.edit_application(project, "remove", native=False)
+                with self.assertRaisesRegex(RuntimeError, "preview was unexpectedly rejected"):
+                    guided.edit_application(project, "remove", native=False)
             self.assertEqual(observed["name"], "new-edit-" + project.name + "-remove")
 
 

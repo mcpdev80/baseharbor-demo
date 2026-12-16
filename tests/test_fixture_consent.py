@@ -238,6 +238,32 @@ class ConsentTests(unittest.TestCase):
                         owner.main()
                     open_pty.assert_not_called()
 
+    def test_owner_refresh_reauthenticates_only_the_pinned_fixture_owner(self):
+        with tempfile.TemporaryDirectory(prefix="baseharbor-demo-fixture.") as directory:
+            root = Path(directory)
+            trusted = {"issuer": "https://issuer.example", "subject": "existing"}
+            (root / "reference-operator.json").write_text(json.dumps({
+                "username": "demo-owner", "password": "fixture-only", "identity": trusted,
+            }))
+            env = {"BASEHARBOR_DEMO_FIXTURE": str(root), "BAHA": "fixture-baha",
+                   "XDG_DATA_HOME": str(root / "data"), "XDG_CONFIG_HOME": str(root / "config"),
+                   "BASEHARBOR_TARGET": "demo-podman"}
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(sys, "argv", ["reference-managed-owner.py", "--refresh"]), \
+                 mock.patch.object(owner, "managed_trust_file", return_value=root / "ca.pem"), \
+                 mock.patch.object(owner, "authenticate_fixture_owner") as authenticate:
+                with mock.patch.object(owner, "verified_managed_identity", return_value=trusted):
+                    owner.main()
+                authenticate.assert_called_once()
+                self.assertIn("login", authenticate.call_args.args[0])
+                self.assertFalse(authenticate.call_args.args[4])
+                authenticate.reset_mock()
+                with mock.patch.object(owner, "verified_managed_identity",
+                                       return_value=dict(trusted, subject="other")):
+                    with self.assertRaisesRegex(owner.EnrollmentError, "^verified-operator-mismatch$"):
+                        owner.main()
+                authenticate.assert_not_called()
+
     def test_config_matrix_renews_managed_session_before_follow_up_operations(self):
         test = Path(__file__).parent / "config-matrix/run.sh"
         with tempfile.TemporaryDirectory() as temporary:
@@ -814,6 +840,71 @@ class ConsentTests(unittest.TestCase):
         self.assertIn('run_consented "$BAHA" app up demo >"$reconcile_transcript" 2>&1', runner)
         self.assertIn('run_consented "$BAHA" app up demo >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1', runner)
         self.assertNotIn('  "$BAHA" app up demo >', runner)
+
+    def test_reconciliation_renews_expired_owner_between_lifecycle_phases(self):
+        runner = Path(__file__).parent / "reconciliation" / "run.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tests").mkdir()
+            (root / "artifacts").mkdir()
+            (root / "tests/lib.sh").write_text(
+                'section() { :; }\n'
+                'pass() { printf "%s\\n" "$1"; }\n'
+                'reference_managed_owner() { touch "$ARTIFACT_DIR/session"; }\n'
+                'run_consented() { "$@"; }\n'
+                'remove_managed_service_for_reconcile() { :; }\n'
+                'container_id_for_service() { printf "fixture-postgres\\n"; }\n'
+                'CONTAINER_CLI="$BAHA"\n')
+            baha = root / "baha"
+            baha.write_text(
+                '#!/usr/bin/env bash\nset -euo pipefail\n'
+                'session="$ARTIFACT_DIR/session"\n'
+                'degraded="$ARTIFACT_DIR/degraded"\n'
+                'case "$*" in\n'
+                '  "target -o json") echo \'{"target":{"name":"demo-podman"}}\' ;;\n'
+                '  "app up"*) test -f "$session"; rm -f "$session" "$degraded" ;;\n'
+                '  "stop fixture-postgres") touch "$degraded"; rm -f "$session" ;;\n'
+                '  "app doctor")\n'
+                '    test -f "$session" || { echo "expired operator" >&2; exit 78; }\n'
+                '    if [ -f "$degraded" ]; then echo DEGRADED; exit 1; fi\n'
+                '    printf "READY\\npostgres shared isolation\\n" ;;\n'
+                '  *) exit 99 ;;\n'
+                'esac\n')
+            baha.chmod(0o700)
+            env = dict(os.environ, DEMO_ROOT=str(root), ARTIFACT_DIR=str(root / "artifacts"),
+                       BAHA=str(baha), BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER="1")
+            result = subprocess.run(["bash", str(runner)], env=env, capture_output=True,
+                                    text=True, timeout=15, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Reconciliation MISSING -> CREATE", result.stdout)
+            self.assertIn("Reconciliation DEGRADED -> REPAIR", result.stdout)
+            self.assertNotIn("expired operator", result.stderr)
+
+    def test_owned_diagnostics_reauthenticate_only_an_existing_fixture_owner(self):
+        launcher = (Path(__file__).parents[1] / "scripts/failure-runtime-diagnostics.sh").read_text()
+        owner_function = launcher.split("\nverify_existing_reference_owner() (", 1)[1]
+        owner_function = "verify_existing_reference_owner() (" + owner_function.split("\n# Failure diagnostics", 1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tests").mkdir()
+            (root / "tests/lib.sh").write_text(
+                'reference_managed_owner() { printf "existing-owner\\n"; }\n')
+            receipt = root / "reference-operator.json"
+            env = dict(os.environ, DEMO_ROOT=str(root), BASEHARBOR_DEMO_FIXTURE=str(root),
+                       BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER="1")
+            command = ["bash", "-ec", owner_function + "\nverify_existing_reference_owner"]
+            for kind, expected in (("absent", ""), ("symlink", ""), ("file", "existing-owner")):
+                with self.subTest(kind=kind):
+                    receipt.unlink(missing_ok=True)
+                    if kind == "symlink":
+                        receipt.symlink_to(root / "tests/lib.sh")
+                    elif kind == "file":
+                        receipt.write_text("{}")
+                    result = subprocess.run(command, env=env, text=True, capture_output=True,
+                                            check=True, timeout=5)
+                    self.assertEqual(result.stdout.strip(), expected)
+        self.assertLess(launcher.index("verify_existing_reference_owner >&2"),
+                        launcher.index('python3 - "$gate" "$mode"'))
 
     def test_full_destroy_uses_exact_owner_labels_and_fails_closed_on_listing_errors(self):
         runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
