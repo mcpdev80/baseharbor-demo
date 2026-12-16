@@ -15,6 +15,34 @@ FOREIGN = 'b' * 64
 CONFLICT = 'c' * 64
 UNLISTED = 'd' * 64
 
+
+class FullDestroyReceiptTests(unittest.TestCase):
+    def test_only_canonical_untracked_host_ca_is_allowed_to_remain(self):
+        source = (ROOT / 'tests/full-destroy/run.sh').read_text()
+        receipt_check = source.split('jq -e --arg target', 1)[1]
+        receipt_check = receipt_check.split("'\n", 1)[1].split("\n' ", 1)[0]
+        anchor = '/usr/local/share/ca-certificates/baseharbor-3363a99a89c3a822.crt'
+        preserved = {'status': 'PRESERVED', 'resource': 'host-CA-untracked',
+                     'detail': anchor + ' (ownership not verified)'}
+        for expected, row in (
+                (True, preserved),
+                (True, dict(preserved, detail='/etc/pki/ca-trust/source/anchors/baseharbor-3363a99a89c3a822.pem (ownership not verified)')),
+                (False, dict(preserved, resource='host-CA')),
+                (False, dict(preserved, target='fixture')),
+                (False, dict(preserved, detail='/tmp/baseharbor-3363a99a89c3a822.crt (ownership not verified)')),
+                (False, dict(preserved, detail=preserved['detail'] + '\nextra')),
+                (False, dict(preserved, status='SKIPPED'))):
+            with self.subTest(row=row):
+                result = subprocess.run(
+                    ['jq', '-e', '--arg', 'target', 'fixture',
+                     '--arg', 'fixture_recovery', '', '--arg', 'recovery_contract', 'preserve',
+                     '--argjson', 'fixture_had_recovery', 'false', receipt_check],
+                    input=json.dumps({'destroyed': True, 'all': True, 'preview': False,
+                                      'results': [{'status': 'REMOVED', 'resource': 'xdg-data'}, row]}),
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(0 if expected else 1, result.returncode, result.stderr)
+
 FAKE = r'''#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys, time
 args=sys.argv[1:]
