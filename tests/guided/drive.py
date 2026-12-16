@@ -252,7 +252,8 @@ def run_tty(name, argv, rules, env=None, timeout=900, no_output_timeout=None,
     merged_env = os.environ.copy()
     if env:
         merged_env.update(env)
-    renew_managed_owner(cwd or ROOT, merged_env)
+    if argv[0] == BAHA:
+        renew_managed_owner(cwd or ROOT, merged_env)
 
     master, slave = pty.openpty()
     # Bubble Tea requires an actual terminal size; an uninitialized PTY can
