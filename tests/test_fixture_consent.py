@@ -24,7 +24,7 @@ owner_spec.loader.exec_module(owner)
 
 
 class ConsentTests(unittest.TestCase):
-    def test_config_matrix_renews_managed_session_after_runtime_start(self):
+    def test_config_matrix_renews_managed_session_before_follow_up_operations(self):
         test = Path(__file__).parent / "config-matrix/run.sh"
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -33,8 +33,13 @@ class ConsentTests(unittest.TestCase):
             (root / "tests/lib.sh").write_text(
                 'section() { :; }\n'
                 'assert_local_core_ready() { :; }\n'
-                'reference_managed_owner() { printf "owner %s\\n" "$*" >>"$TRACE"; }\n'
-                'run_consented() { shift; printf "consented %s\\n" "$*" >>"$TRACE"; }\n'
+                'reference_managed_owner() { printf "owner %s\\n" "$*" >>"$TRACE"; touch "$TRACE-session"; }\n'
+                'run_consented() {\n'
+                '  shift; printf "consented %s\\n" "$*" >>"$TRACE"\n'
+                '  if [ "$*" = "app setup destroy --yes" ]; then\n'
+                '    [ -f "$TRACE-session" ] || return 42; return 43\n'
+                '  fi\n'
+                '}\n'
                 'python3() {\n'
                 '  case "$1" in */render*.py) printf "fixture\\n" >"${!#}";; esac\n'
                 '}\n'
@@ -43,7 +48,11 @@ class ConsentTests(unittest.TestCase):
             binary.write_text(
                 '#!/bin/sh\n'
                 'printf "cli %s\\n" "$*" >>"$TRACE"\n'
-                '[ "$*" != "app preflight" ]\n'
+                'case "$*" in\n'
+                '  "app status -o json") printf \'{"state":"running"}\\n\';;\n'
+                '  "app data env --format json") printf \'{}\\n\';;\n'
+                '  "app doctor") rm -f "$TRACE-session"; printf "READY\\n";;\n'
+                'esac\n'
             )
             binary.chmod(0o700)
             result = subprocess.run(
@@ -51,12 +60,13 @@ class ConsentTests(unittest.TestCase):
                 env=dict(os.environ, TRACE=str(trace), DEMO_ROOT=str(root), RUNNER_TEMP=str(root),
                          ARTIFACT_DIR=str(root), BAHA=str(binary), DEMO_SUITE=""),
             )
-            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.returncode, 43, result.stderr)
             commands = trace.read_text().splitlines()
             start = commands.index("consented app up --yes")
             self.assertEqual(commands[start:start + 3], [
                 "consented app up --yes", "owner ", "cli app preflight",
             ])
+            self.assertEqual(commands[-3:], ["cli app doctor", "owner ", "consented app setup destroy --yes"])
 
     def test_managed_owner_reports_safe_browser_failure_phase(self):
         private_url = "https://issuer.localhost/path?code=private-authorization-value"
@@ -66,6 +76,14 @@ class ConsentTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(owner.EnrollmentError, "^authorization-page-http-503$"):
             owner.open_flow_page(client, private_url, "authorization-page")
+        callback = owner.urlsplit("http://127.0.0.1:18080/callback")
+        with self.assertRaisesRegex(owner.EnrollmentError, "^operator-form-submit-http-503$"):
+            owner.open_flow_page(client, private_url, "operator-form-submit", callback)
+        client.open.side_effect = owner.HTTPError(
+            callback.geturl() + "?error=private-callback-detail", 400, "private callback detail", {}, None,
+        )
+        with self.assertRaisesRegex(owner.EnrollmentError, "^operator-callback-http-400$"):
+            owner.open_flow_page(client, private_url, "operator-form-submit", callback)
         client.open.side_effect = owner.URLError(private_url)
         with self.assertRaisesRegex(owner.EnrollmentError, "^operator-form-submit-unavailable$"):
             owner.open_flow_page(client, private_url, "operator-form-submit")
