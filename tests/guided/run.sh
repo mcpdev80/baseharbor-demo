@@ -103,22 +103,29 @@ if [ -n "${CI:-}" ] && [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" != "1" 
   operator_test_idp_setup dev
 fi
 
+# Provider and route assertions can outlast the managed owner's verified
+# session. Check the same owner at each authenticated CLI boundary.
+read_guided_state() {
+  reference_managed_owner >&2 || return
+  "$BAHA" "$@"
+}
+
 (
   cd "$DEMO_ROOT"
   echo "[phase] guided status: collect application readiness"
-  "$BAHA" app status --verbose | tee "$ARTIFACT_DIR/guided-status.txt"
+  read_guided_state app status --verbose | tee "$ARTIFACT_DIR/guided-status.txt"
   echo "[phase] guided doctor: verify provider and workload health"
-  "$BAHA" app doctor | tee "$ARTIFACT_DIR/guided-doctor.txt"
+  read_guided_state app doctor | tee "$ARTIFACT_DIR/guided-doctor.txt"
 )
 
 grep -q '^READY' "$ARTIFACT_DIR/guided-doctor.txt"
-dev_domain="$("$BAHA" system domain | awk '$1 == "Domain" {print $2}')"
+dev_domain="$(read_guided_state system domain | awk '$1 == "Domain" {print $2}')"
 test "$dev_domain" = "baha.localhost"
 
 if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
   dev_credentials="$(mktemp)"
   chmod 600 "$dev_credentials"
-  "$BAHA" system credentials >"$dev_credentials"
+  read_guided_state system credentials >"$dev_credentials"
   grep -Eq '^[[:space:]]*Username[[:space:]]+developer$' "$dev_credentials"
   password="$(awk '$1 == "Password" {print $2}' "$dev_credentials")"
   test -n "$password"
@@ -161,7 +168,7 @@ test "$swagger_code" -lt 400
 if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
   (
     cd "$DEMO_ROOT"
-    "$BAHA" app status -o json > "$ARTIFACT_DIR/guided-status.json"
+    read_guided_state app status -o json > "$ARTIFACT_DIR/guided-status.json"
   )
   jq -e '
     .ready == true and
