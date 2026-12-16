@@ -31,6 +31,7 @@ section "Guided pristine-repository happy path"
 echo "[phase] guided: destroy previous acceptance runtime before pristine init"
 (
   cd "$DEMO_ROOT"
+  reference_managed_owner
   run_consented "$BAHA" platform destroy --yes
 ) | tee "$ARTIFACT_DIR/guided-pristine-cleanup.txt"
 test ! -e "$XDG_CONFIG_HOME/baseharbor"
@@ -55,6 +56,7 @@ mkdir -p "$guided_core_root"
     exit 1
   fi
   assert_local_core_ready "$ARTIFACT_DIR/guided-core-doctor.json"
+  reference_managed_owner --fresh
   cd "$DEMO_ROOT"
   rmdir "$guided_core_root"
 )
@@ -94,7 +96,7 @@ if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
   grep -q 'uploads' "$DEMO_ROOT/baseharbor.yaml"
 fi
 
-if [ -n "${CI:-}" ]; then
+if [ -n "${CI:-}" ] && [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" != "1" ]; then
   source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
   trap operator_test_idp_cleanup EXIT
   operator_test_idp_setup dev

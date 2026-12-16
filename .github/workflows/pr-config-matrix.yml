@@ -70,6 +70,7 @@ jobs:
               tests/security/run.sh) release_native[security]=1 ;;
               tests/debug-cleanup-provenance-order/run.sh) selected[full-destroy]=1 ;;
               tests/debug-reconciliation-runtime/run.sh) selected[reconciliation]=1 ;;
+              tests/policy/reference-managed-owner.py) release_native[guided]=1; release_native[lifecycle]=1 ;;
               tests/policy/operator-test-certificate.sh|tests/policy/run.sh|tests/policy/README.md|tests/policy/seed-operator-auth.py) selected[policy]=1 ;;
               tests/reconciliation/run.sh) selected[reconciliation]=1 ;;
               tests/team-authority/*) selected[team-authority]=1 ;;

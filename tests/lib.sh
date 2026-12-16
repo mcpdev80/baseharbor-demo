@@ -62,6 +62,12 @@ fail() {
   return 1
 }
 
+reference_managed_owner() {
+  if [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1" ]; then
+    timeout 240s python3 "$DEMO_ROOT/tests/policy/reference-managed-owner.py" "$@"
+  fi
+}
+
 assert_local_core_ready() {
   local report="$1"
   if ! "$BAHA" platform local doctor --json </dev/null >"$report" ||
