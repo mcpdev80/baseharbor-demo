@@ -59,8 +59,13 @@ def footprint_parity(project):
     with module.mcp_session(BAHA, project, {**os.environ, "BASEHARBOR_LOGS_ENABLED": "false"}) as call:
         result = call("tools/call", {"name": "baseharbor.app.footprint.show", "arguments": {
             "target": expected["target"]}})
-    if result.get("isError") or result.get("structuredContent") != expected:
-        raise RuntimeError("actual native CLI JSON/MCP Footprint contracts differ")
+        if result.get("isError"):
+            code = (result.get("structuredContent") or {}).get("error", {}).get("code", "unclassified")
+            raise RuntimeError(f"native MCP Footprint denied ({code})")
+        if result.get("structuredContent") != expected:
+            raise RuntimeError("actual native CLI JSON/MCP Footprint contracts differ")
+        if os.environ.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1":
+            module.assert_edit_denials(call, expected["target"])
     return expected
 
 

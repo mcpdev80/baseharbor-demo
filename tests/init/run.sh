@@ -2,6 +2,8 @@
 set -euo pipefail
 source "$DEMO_ROOT/tests/lib.sh"
 
+source_runtime="${CONTAINER_CLI:-docker}"
+
 section "Read-only inspection and deterministic init"
 
 workdir="$(mktemp -d)"
@@ -26,7 +28,7 @@ export BASEHARBOR_TARGET=init-source-fixture
 
   # Static source authoring uses an authorized disposable Target. The product
   # executable has already proved read-only inspection without that Target.
-  "$BAHA" target new "$BASEHARBOR_TARGET" --runtime-provider docker --access local-docker --reference local --scope default --default >/dev/null
+  "$BAHA" target new "$BASEHARBOR_TARGET" --runtime-provider "$source_runtime" --access "local-$source_runtime" --reference local --scope default --default >/dev/null
   (
     mkdir "$workdir/source-only"
     cp "$DEMO_ROOT/compose.yaml" "$workdir/source-only/compose.yaml"

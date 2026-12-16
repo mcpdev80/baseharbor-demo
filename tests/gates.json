@@ -1,18 +1,22 @@
 [
   {
-    "name": "config-matrix",
-    "requires": []
-  },
-  {
-    "name": "guided",
-    "requires": []
-  },
-  {
     "name": "shell-ux",
     "requires": []
   },
   {
     "name": "init",
+    "requires": []
+  },
+  {
+    "name": "mcp",
+    "requires": []
+  },
+  {
+    "name": "config-matrix",
+    "requires": []
+  },
+  {
+    "name": "guided",
     "requires": []
   },
   {
@@ -56,10 +60,6 @@
     "requires": [
       "guided"
     ]
-  },
-  {
-    "name": "mcp",
-    "requires": []
   },
   {
     "name": "agent",
