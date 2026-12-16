@@ -37,6 +37,7 @@ if [ -z "${DEMO_SUITE:-}" ]; then
       exit 1
     fi
     assert_local_core_ready "$ARTIFACT_DIR/core-bootstrap-doctor.json"
+    reference_managed_owner --fresh
   )
 fi
 
@@ -57,6 +58,7 @@ run_runtime_case() {
   (
     cd "$case_root"
     export DEMO_HTTP_PORT="$port"
+    reference_managed_owner
 
     manifest_before="$(sha256sum baseharbor.yaml | awk '{print $1}')"
     "$BAHA" app setup init --quick --json >"$ARTIFACT_DIR/config-matrix-$case_id-init.json"

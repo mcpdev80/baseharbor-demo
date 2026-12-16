@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Authenticate the disposable native reference fixture through managed OIDC."""
+import argparse
+import json
+import os
+import pty
+import re
+import secrets
+import select
+import socket
+import ssl
+import subprocess
+import time
+from html.parser import HTMLParser
+from http.cookiejar import CookieJar
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.request import build_opener, HTTPCookieProcessor, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request
+
+
+class LoginPage(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self.forms = []
+        self.fields = None
+
+    def handle_starttag(self, name, values):
+        attrs = dict(values)
+        if name == "a" and attrs.get("href"):
+            self.links.append(attrs["href"])
+        if name == "form" and attrs.get("action"):
+            self.fields = {}
+            self.forms.append((attrs["action"], self.fields))
+        if name == "input" and self.fields is not None and attrs.get("name"):
+            self.fields[attrs["name"]] = attrs.get("value") or ""
+
+    def handle_endtag(self, name):
+        if name == "form":
+            self.fields = None
+
+
+class LocalRedirects(HTTPRedirectHandler):
+    def __init__(self, issuer, callback):
+        self.issuer = issuer
+        self.callback = callback
+
+    def redirect_request(self, req, fp, code, msg, headers, new_url):
+        target = urlsplit(new_url)
+        if (target.scheme, target.netloc) != (self.issuer.scheme, self.issuer.netloc) and (
+            target.scheme, target.netloc, target.path
+        ) != (self.callback.scheme, self.callback.netloc, self.callback.path):
+            raise ValueError("unexpected redirect outside the owned issuer or loopback callback")
+        return super().redirect_request(req, fp, code, msg, headers, new_url)
+
+
+def wait_for(master, buffer, pattern):
+    limit = time.monotonic() + 110
+    while time.monotonic() < limit:
+        match = re.search(pattern, buffer)
+        if match:
+            return match
+        if select.select([master], [], [], 0.3)[0]:
+            try:
+                part = os.read(master, 8192)
+            except OSError:
+                break
+            if not part:
+                break
+            buffer.extend(part)
+    raise RuntimeError("expected BaseHarbor login prompt did not appear")
+
+
+def parse_page(response):
+    page = LoginPage()
+    page.feed(response.read().decode("utf-8", "replace"))
+    return page
+
+
+def complete_web_flow(url, trust, username, password, register):
+    origin = urlsplit(url)
+    callback = urlsplit(parse_qs(origin.query)["redirect_uri"][0])
+    if origin.scheme != "https" or not origin.hostname.endswith(".localhost"):
+        raise ValueError("the managed issuer must use the fixture's local HTTPS origin")
+    if callback.scheme != "http" or callback.hostname != "127.0.0.1" or callback.path != "/callback":
+        raise ValueError("the OAuth callback must use local loopback")
+
+    resolve = socket.getaddrinfo
+
+    def resolve_fixture_host(host, *args, **kwargs):
+        return resolve("127.0.0.1" if host == origin.hostname else host, *args, **kwargs)
+
+    socket.getaddrinfo = resolve_fixture_host
+    try:
+        client = build_opener(
+            ProxyHandler({}), HTTPCookieProcessor(CookieJar()), LocalRedirects(origin, callback),
+            HTTPSHandler(context=ssl.create_default_context(cafile=str(trust))),
+        )
+
+        def issuer_url(page_url, link):
+            resolved = urljoin(page_url, link)
+            destination = urlsplit(resolved)
+            if (destination.scheme, destination.netloc) != (origin.scheme, origin.netloc):
+                raise ValueError("the login form must post to its verified issuer")
+            return resolved
+
+        with client.open(url, timeout=25) as login:
+            page = parse_page(login)
+            page_url = login.url
+        if register:
+            link = next(href for href in page.links if "/registrations?" in href or "/registration?" in href)
+            with client.open(issuer_url(page_url, link), timeout=25) as registration:
+                page = parse_page(registration)
+                page_url = registration.url
+        action, fields = next((action, data) for action, data in page.forms if "password" in data)
+        fields.update(username=username, password=password)
+        if register:
+            fields.update(firstName="Demo", lastName="Fixture", email=username + "@example.invalid",
+                          **{"password-confirm": password})
+        with client.open(Request(issuer_url(page_url, action), urlencode(fields).encode(), method="POST"), timeout=25) as result:
+            if b"BaseHarbor login successful" not in result.read():
+                raise RuntimeError("the verified Core did not receive an OAuth callback")
+    finally:
+        socket.getaddrinfo = resolve
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fresh", action="store_true")
+    args = parser.parse_args()
+    fixture = Path(os.environ["BASEHARBOR_DEMO_FIXTURE"]).resolve()
+    data = fixture / "data"
+    if (
+        Path(os.environ["XDG_DATA_HOME"]).resolve() != data
+        or Path(os.environ["XDG_CONFIG_HOME"]).resolve() != fixture / "config"
+        or not fixture.name.startswith("baseharbor-demo-fixture.")
+    ):
+        raise ValueError("operator enrollment requires the isolated Demo fixture")
+    binary = os.environ["BAHA"]
+    whoami = [binary, "access", "whoami", "-e", "dev", "--no-input", "--json"]
+    if not args.fresh:
+        result = subprocess.run(whoami, stdin=subprocess.DEVNULL, capture_output=True, timeout=12)
+        if result.returncode == 0:
+            actor = json.loads(result.stdout).get("actor", {})
+            origin = urlsplit(actor.get("issuer", ""))
+            if (
+                actor.get("mode") != "trusted-local"
+                and origin.scheme == "https"
+                and (origin.hostname or "").endswith(".localhost")
+                and origin.path == "/realms/bh-operators-dev"
+            ):
+                return
+
+    credentials = fixture / "reference-operator.json"
+    if args.fresh:
+        username = "demo-owner-" + secrets.token_hex(4)
+        password = secrets.token_urlsafe(27) + "!Aa3"
+        command = [binary, "access", "tenant", "init", "-e", "dev", "--no-browser"]
+    else:
+        username, password = json.loads(credentials.read_text())
+        command = [binary, "access", "login", "-e", "dev", "--no-browser"]
+
+    master, slave = pty.openpty()
+    try:
+        process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM="dumb"))
+    finally:
+        os.close(slave)
+
+    output = bytearray()
+    try:
+        first = wait_for(master, output, rb"authorization URL:|Configure it now\?|Recommended: managed Keycloak[^\r\n]*[\s\S]*?Selection[^\r\n]*:")
+        if first.group().startswith(b"Recommended"):
+            os.write(master, b"1\n")
+        elif first.group().startswith(b"Configure"):
+            os.write(master, b"y\n")
+            wait_for(master, output, rb"2\. External OIDC provider[\s\S]*?Selection[^\r\n]*:")
+            os.write(master, b"1\n")
+        url = wait_for(master, output, rb"authorization URL:\s*(https://[^\s]+)").group(1).decode()
+        trust = data / "baseharbor/trust/managed-operator-ca.pem"
+        complete_web_flow(url, trust, username, password, args.fresh)
+        if args.fresh:
+            wait_for(master, output, rb"Initial tenant: [^\r\n]+\(created=true\)")
+        wait_for(master, output, rb"Authenticated operator:")
+        if process.wait(timeout=12) != 0:
+            raise RuntimeError("BaseHarbor did not persist the verified session")
+        if args.fresh:
+            pending = credentials.with_suffix(".tmp")
+            with os.fdopen(os.open(pending, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as stream:
+                json.dump([username, password], stream)
+            pending.replace(credentials)
+        print("Verified the managed Demo operator")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=5)
+        os.close(master)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        # Never put credentials, login URLs, authorization codes or tokens in
+        # workflow logs or attached gate artifacts.
+        raise SystemExit(f"Managed Demo operator setup failed ({type(exc).__name__})") from None

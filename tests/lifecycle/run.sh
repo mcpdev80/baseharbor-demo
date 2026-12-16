@@ -6,7 +6,8 @@ section "Application lifecycle after guided adoption"
 
 test -s "$DEMO_ROOT/baseharbor.yaml"
 
-if [ -n "${CI:-}" ]; then
+reference_managed_owner
+if [ -n "${CI:-}" ] && [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" != "1" ]; then
   source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
   trap operator_test_idp_cleanup EXIT
   operator_test_idp_setup dev
