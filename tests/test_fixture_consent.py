@@ -183,17 +183,96 @@ class ConsentTests(unittest.TestCase):
         with self.assertRaisesRegex(owner.EnrollmentError, "^operator-form-submit-unavailable$"):
             owner.open_flow_page(client, private_url, "operator-form-submit")
 
-    def test_managed_reauthentication_restarts_only_a_keycloak_session_error(self):
+    def test_expired_owner_restarts_the_cli_pkce_challenge_after_verified_issuer_rejection(self):
+        issuer = "https://issuer.localhost/realms/bh-operators-dev"
+        identity = {"issuer": issuer, "subject": "fixture-owner"}
+        auth_urls = [
+            f"{issuer}/protocol/openid-connect/auth?redirect_uri=http://127.0.0.1:{port}/callback&state={state}"
+            for port, state in ((18080, "old"), (18081, "new"))
+        ]
+        form = b'<form action="/realms/bh-operators-dev/login-actions/authenticate"><input name="password"></form>'
+
+        def response(body, url):
+            page = io.BytesIO(body)
+            page.url = url
+            self.addCleanup(page.close)
+            return page
+
+        def failure(url):
+            error = owner.HTTPError(url, 400, "Rejected", {}, io.BytesIO(b"Bad Request"))
+            self.addCleanup(error.close)
+            return error
+
+        for case in ("recover", "repeat-rejection", "callback", "wrong-issuer", "wrong-owner"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="baseharbor-demo-fixture.") as temporary:
+                root = Path(temporary)
+                (root / "reference-operator.json").write_text(json.dumps({
+                    "username": "fixture-owner", "password": "fixture-private", "identity": identity,
+                }))
+                settings = {
+                    "BASEHARBOR_DEMO_FIXTURE": str(root), "BASEHARBOR_STATE_DIR": "",
+                    "XDG_DATA_HOME": str(root / "data"), "XDG_CONFIG_HOME": str(root / "config"),
+                    "BASEHARBOR_TARGET": "demo-native", "BAHA": "fixture-baha",
+                }
+                rejected_url = "http://127.0.0.1:18080/callback" if case == "callback" else (
+                    issuer + "/login-actions/authenticate"
+                )
+                first, second = mock.Mock(), mock.Mock()
+                first.open.side_effect = [response(form, auth_urls[0]), failure(rejected_url)]
+                second.open.side_effect = [response(form, auth_urls[1]), (
+                    failure(rejected_url) if case == "repeat-rejection"
+                    else response(b"BaseHarbor login successful", "http://127.0.0.1:18081/callback")
+                )]
+                first_auth = auth_urls[0]
+                if case == "wrong-issuer":
+                    first_auth = first_auth.replace("issuer.localhost", "foreign.localhost")
+                reported = dict(identity, subject="foreign-owner") if case == "wrong-owner" else identity
+                first_cli, second_cli = mock.Mock(), mock.Mock()
+                for cli in (first_cli, second_cli):
+                    cli.wait.return_value = 0
+                first_cli.poll.return_value = None
+
+                def start_cli(*args, **kwargs):
+                    if first_cli.terminate.called:
+                        return second_cli
+                    return first_cli
+
+                with mock.patch.dict(os.environ, settings), mock.patch.object(
+                    sys, "argv", ["reference-managed-owner.py"],
+                ), mock.patch.object(owner, "verified_managed_identity", side_effect=[None, reported]), mock.patch.object(
+                    owner, "get_authorization_url", side_effect=[first_auth, auth_urls[1]],
+                ), mock.patch.object(owner, "wait_for"), mock.patch.object(
+                    owner.subprocess, "Popen", side_effect=start_cli,
+                ) as cli_start, mock.patch.object(
+                    owner, "build_opener", side_effect=[first, second],
+                ) as browser_start, mock.patch.object(owner.ssl, "create_default_context"):
+                    if case == "recover":
+                        owner.main()
+                    else:
+                        reason = {
+                            "repeat-rejection": "operator-form-submit-http-400-keycloak-session",
+                            "callback": "operator-callback-http-400",
+                            "wrong-issuer": "verified-operator-issuer",
+                            "wrong-owner": "verified-operator-mismatch",
+                        }[case]
+                        with self.assertRaisesRegex(owner.EnrollmentError, f"^{reason}$"):
+                            owner.main()
+                    expected_attempts = 1 if case in ("wrong-issuer", "callback") else 2
+                    self.assertEqual(cli_start.call_count, expected_attempts)
+                    self.assertEqual(browser_start.call_count, 0 if case == "wrong-issuer" else expected_attempts)
+                    if expected_attempts == 2:
+                        self.assertEqual(second.open.call_args_list[0].args[0], auth_urls[1])
+
+    def test_only_the_recorded_issuer_login_form_rejection_can_restart_the_cli_challenge(self):
+        issuer = "https://issuer.localhost/realms/bh-operators-dev"
         authorization = (
-            "https://issuer.localhost/realms/bh-operators-dev/protocol/openid-connect/auth"
+            f"{issuer}/protocol/openid-connect/auth"
             "?redirect_uri=http%3A%2F%2F127.0.0.1%3A18080%2Fcallback&state=private-state"
         )
         login_page = (
             b'<form action="/realms/bh-operators-dev/login-actions/authenticate?session_code=old">'
             b'<input name="username"><input name="password"></form>'
         )
-        fresh_page = login_page.replace(b"session_code=old", b"session_code=new")
-
         def response(body):
             page = io.BytesIO(body)
             page.url = authorization
@@ -202,47 +281,47 @@ class ConsentTests(unittest.TestCase):
         def error(url, message):
             return owner.HTTPError(url, 400, "Private error", {}, io.BytesIO(message))
 
-        for case in ("resume", "exhausted", "unknown", "foreign", "callback", "registration"):
+        for case in ("recognized", "generic", "foreign-response", "foreign-form", "callback", "registration"):
             with self.subTest(case=case):
-                old_browser, new_browser = mock.Mock(), mock.Mock()
-                old_form = "https://issuer.localhost/realms/bh-operators-dev/login-actions/authenticate"
+                browser = mock.Mock()
+                old_form = issuer + "/login-actions/authenticate"
                 recoverable = b"<p>Restart login cookie not found. Private state</p>"
                 start = response(login_page)
                 if case == "registration":
                     start = response(b'<a href="/login-actions/registration?tab_id=private">Register</a>')
+                elif case == "foreign-form":
+                    start = response(login_page.replace(b"bh-operators-dev", b"other-realm"))
                 post_error = error(
                     {
                         "callback": "http://127.0.0.1:18080/callback",
-                        "foreign": old_form.replace("bh-operators-dev", "other-realm"),
+                        "foreign-response": old_form.replace("bh-operators-dev", "other-realm"),
                     }.get(case, old_form),
-                    b"<p>unclassified private error</p>" if case == "unknown" else recoverable,
+                    b"<p>unclassified private error</p>" if case == "generic" else recoverable,
                 )
-                old_browser.open.side_effect = (
+                self.addCleanup(post_error.close)
+                browser.open.side_effect = (
                     [start, response(login_page), post_error] if case == "registration" else [start, post_error]
                 )
-                new_browser.open.side_effect = [
-                    response(fresh_page),
-                    error(old_form, recoverable) if case == "exhausted"
-                    else response(b"BaseHarbor login successful"),
-                ]
-                with mock.patch.object(owner, "build_opener", side_effect=[old_browser, new_browser]) as open_browser, \
+                with mock.patch.object(owner, "build_opener", return_value=browser) as open_browser, \
                         mock.patch.object(owner.ssl, "create_default_context"):
-                    if case == "resume":
-                        owner.complete_web_flow(authorization, Path("fixture-ca"), "owner", "private-password", False)
-                        self.assertIn("session_code=new", new_browser.open.call_args.args[0].full_url)
-                    else:
-                        reason = {
-                            "exhausted": "operator-form-submit-http-400-keycloak-session",
-                            "unknown": "operator-form-submit-http-400",
-                            "foreign": "operator-form-submit-http-400",
-                            "callback": "operator-callback-http-400",
-                            "registration": "operator-form-submit-http-400",
-                        }[case]
-                        with self.assertRaisesRegex(owner.EnrollmentError, f"^{reason}$"):
-                            owner.complete_web_flow(
-                                authorization, Path("fixture-ca"), "owner", "private-password", case == "registration",
-                            )
-                    self.assertEqual(open_browser.call_count, 2 if case in {"resume", "exhausted"} else 1)
+                    reason = {
+                        "recognized": "operator-form-submit-http-400-keycloak-session",
+                        "generic": "operator-form-submit-http-400-keycloak-session",
+                        "foreign-response": "operator-form-submit-http-400",
+                        "foreign-form": "verified-operator-form",
+                        "callback": "operator-callback-http-400",
+                        "registration": "operator-form-submit-http-400",
+                    }[case]
+                    registration = case == "registration"
+                    with self.assertRaisesRegex(owner.EnrollmentError, f"^{reason}$") as failure:
+                        owner.complete_web_flow(
+                            authorization, Path("fixture-ca"), "owner", "private-password", registration,
+                            "" if registration else issuer,
+                        )
+                    self.assertEqual(isinstance(failure.exception, owner.KeycloakSessionError), case in {"recognized", "generic"})
+                    open_browser.assert_called_once()
+                    if case == "foreign-form":
+                        browser.open.assert_called_once()
 
     def test_reference_groups_keep_the_managed_operator_and_reenroll_after_reset(self):
         tests = Path(__file__).parent
