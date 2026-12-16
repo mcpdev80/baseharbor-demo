@@ -9,6 +9,17 @@ mode="${2:-diagnostics}"
 [[ "$gate" =~ ^[a-z0-9-]+$ ]] || exit 2
 case "$mode" in diagnostics|--unpause-owned) ;; *) exit 2 ;; esac
 
+verify_existing_reference_owner() (
+  receipt="${BASEHARBOR_DEMO_FIXTURE:?fixture required}/reference-operator.json"
+  if [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1" ] && [ -f "$receipt" ] && [ ! -L "$receipt" ]; then
+    source "$DEMO_ROOT/tests/lib.sh"
+    reference_managed_owner
+  fi
+)
+# Failure diagnostics and cleanup preparation both use the same owned Core
+# inventory. Refresh before that read and the ensuing registered teardown.
+verify_existing_reference_owner >&2
+
 # The public, non-mutating Core preview owns the exact Target/project/resource
 # inventory. Native name prefixes or an isolated daemon never grant ownership.
 python3 - "$gate" "$mode" <<'PY'

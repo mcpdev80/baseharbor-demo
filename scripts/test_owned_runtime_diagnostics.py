@@ -594,8 +594,7 @@ os.execv(sys.executable,[sys.executable,*args])
                 gate_failure_seen=0):
         self.save()
         source = (ROOT / 'scripts/acceptance.sh').read_text()
-        function_and_traps = source[source.index("verify_existing_reference_owner() (\n"):]
-        function_and_traps = function_and_traps.split("\nrecord_group() {", 1)[0]
+        function_and_traps = source.split('cleanup() {\n', 1)[1].split('\nrecord_group() {', 1)[0]
         action = 'kill -' + signal + ' $$' if signal else 'exit ' + str(initial_status)
         tracked = '\n'.join((
             'last_gate_activity=' + shlex.quote(last_gate_activity),
@@ -603,7 +602,7 @@ os.execv(sys.executable,[sys.executable,*args])
             'last_executed_gate_status=' + shlex.quote(last_executed_gate_status),
             'gate_failure_seen=' + str(gate_failure_seen),
         ))
-        script = tracked + '\n' + function_and_traps + '\n' + action
+        script = tracked + '\ncleanup() {\n' + function_and_traps + '\n' + action
         return subprocess.run(['bash', '-c', script], cwd=ROOT, env=self.env,
                               capture_output=True, text=True, timeout=15)
 

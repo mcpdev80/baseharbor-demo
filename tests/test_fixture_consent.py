@@ -880,10 +880,10 @@ class ConsentTests(unittest.TestCase):
             self.assertIn("Reconciliation DEGRADED -> REPAIR", result.stdout)
             self.assertNotIn("expired operator", result.stderr)
 
-    def test_acceptance_reauthenticates_only_an_existing_fixture_owner(self):
-        launcher = (Path(__file__).parents[1] / "scripts/acceptance.sh").read_text()
+    def test_owned_diagnostics_reauthenticate_only_an_existing_fixture_owner(self):
+        launcher = (Path(__file__).parents[1] / "scripts/failure-runtime-diagnostics.sh").read_text()
         owner_function = launcher.split("\nverify_existing_reference_owner() (", 1)[1]
-        owner_function = "verify_existing_reference_owner() (" + owner_function.split("\ncleanup() {", 1)[0]
+        owner_function = "verify_existing_reference_owner() (" + owner_function.split("\n# Failure diagnostics", 1)[0]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "tests").mkdir()
@@ -903,10 +903,8 @@ class ConsentTests(unittest.TestCase):
                     result = subprocess.run(command, env=env, text=True, capture_output=True,
                                             check=True, timeout=5)
                     self.assertEqual(result.stdout.strip(), expected)
-        cleanup = launcher.split("\ncleanup() {", 1)[1].split("\ntrap cleanup EXIT", 1)[0]
-        self.assertIn('verify_existing_reference_owner || cleanup_preparation=$?', cleanup)
-        self.assertLess(cleanup.index('verify_existing_reference_owner >'),
-                        cleanup.index('"$BAHA" platform destroy --yes'))
+        self.assertLess(launcher.index("verify_existing_reference_owner >&2"),
+                        launcher.index('python3 - "$gate" "$mode"'))
 
     def test_full_destroy_uses_exact_owner_labels_and_fails_closed_on_listing_errors(self):
         runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
