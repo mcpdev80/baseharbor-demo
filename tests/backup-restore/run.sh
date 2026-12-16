@@ -42,6 +42,7 @@ if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
     --scope default \
     --default >/dev/null
   bash "$DEMO_ROOT/tests/core-bootstrap.sh"
+  reference_managed_owner --fresh
 fi
 
 # Retire a previous app manifest only when its canonical owner exists.
@@ -190,7 +191,9 @@ print('Fresh-owner fixture: native full reset completed; only exact original can
 PY
   fi
 
-  if [ -n "${CI:-}" ]; then
+  if [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1" ]; then
+    reference_managed_owner
+  elif [ -n "${CI:-}" ]; then
     # Restore verifies Doctor before it reports a healthy recovered application.
     source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
     trap operator_test_idp_cleanup EXIT

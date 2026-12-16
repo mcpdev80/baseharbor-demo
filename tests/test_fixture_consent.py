@@ -24,6 +24,47 @@ owner_spec.loader.exec_module(owner)
 
 
 class ConsentTests(unittest.TestCase):
+    def test_reference_groups_keep_the_managed_operator_and_reenroll_after_reset(self):
+        tests = Path(__file__).parent
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            policy = root / "tests/policy"
+            policy.mkdir(parents=True)
+            (root / "tests/lib.sh").write_text(
+                'section() { :; }\n'
+                'run_consented() { :; }\n'
+                'clean_generated_state() { :; }\n'
+                'reference_managed_owner() { printf "managed %s\\n" "$*"; exit 88; }\n'
+            )
+            (policy / "operator-test-certificate.sh").write_text(
+                'operator_test_idp_setup() { printf "test issuer\\n"; exit 91; }\n'
+                'operator_test_idp_cleanup() { :; }\n'
+            )
+            (root / "tests/core-bootstrap.sh").write_text('printf "core ready\\n"\n')
+            environment = dict(
+                os.environ, CI="true", DEMO_ROOT=str(root), ARTIFACT_DIR=str(root),
+                XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
+                BASEHARBOR_TEST_RUNTIME="docker", BASEHARBOR_TARGET="test-docker",
+                BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER="1", BASEHARBOR_SOURCE_REF="a" * 40,
+                DEMO_ATOMIC_GATE="0", BAHA="/usr/bin/true",
+            )
+            for gate in ("policy", "connectivity", "reconciliation", "full-destroy", "backup-restore"):
+                with self.subTest(gate=gate):
+                    result = subprocess.run(
+                        ["bash", str(tests / gate / "run.sh")],
+                        cwd=root, env=environment, capture_output=True, text=True, timeout=5,
+                    )
+                    expected = "core ready\nmanaged --fresh\n" if gate == "backup-restore" else "managed \n"
+                    self.assertEqual((result.returncode, result.stdout), (88, expected))
+                    if gate != "backup-restore":
+                        standalone = subprocess.run(
+                            ["bash", str(tests / gate / "run.sh")],
+                            cwd=root, env=dict(environment, BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER="0",
+                                               DEMO_ATOMIC_GATE="1"),
+                            capture_output=True, text=True, timeout=5,
+                        )
+                        self.assertEqual((standalone.returncode, standalone.stdout), (91, "test issuer\n"))
+
     def test_managed_owner_answers_both_tenant_and_provider_prompts(self):
         terminal, cli = socket.socketpair()
         with terminal, cli:

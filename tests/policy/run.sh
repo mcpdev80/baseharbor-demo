@@ -21,10 +21,12 @@ trap 'policy_unexpected_err "$LINENO" "$BASH_COMMAND"' ERR
 
 source "$DEMO_ROOT/tests/lib.sh"
 
-# CI policy acceptance uses a disposable Keycloak X.509 identity for its
-# operator login. Local runs retain the existing development/login behavior.
+# The reference journey keeps the managed owner. Standalone CI exercises a
+# separate disposable Keycloak X.509 identity.
 policy_environment=dev
-if [ -n "${CI:-}" ]; then
+if [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1" ]; then
+  reference_managed_owner
+elif [ -n "${CI:-}" ]; then
   source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
   trap operator_test_idp_cleanup EXIT
   operator_test_idp_setup "$policy_environment"
