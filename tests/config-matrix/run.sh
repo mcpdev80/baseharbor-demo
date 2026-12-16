@@ -36,8 +36,7 @@ if [ -z "${DEMO_SUITE:-}" ]; then
       cat "$ARTIFACT_DIR/core-bootstrap-up.txt" >&2
       exit 1
     fi
-    "$BAHA" platform local doctor >"$ARTIFACT_DIR/core-bootstrap-doctor.txt"
-    grep -q '^READY' "$ARTIFACT_DIR/core-bootstrap-doctor.txt" # READY gate
+    assert_local_core_ready "$ARTIFACT_DIR/core-bootstrap-doctor.json"
   )
 fi
 

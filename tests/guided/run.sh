@@ -54,11 +54,7 @@ mkdir -p "$guided_core_root"
     cat "$ARTIFACT_DIR/guided-core-up.txt" >&2
     exit 1
   fi
-  "$BAHA" platform local doctor >"$ARTIFACT_DIR/guided-core-doctor.txt"
-  if ! grep -q '^READY' "$ARTIFACT_DIR/guided-core-doctor.txt"; then
-    cat "$ARTIFACT_DIR/guided-core-doctor.txt" >&2
-    exit 1
-  fi
+  assert_local_core_ready "$ARTIFACT_DIR/guided-core-doctor.json"
   cd "$DEMO_ROOT"
   rmdir "$guided_core_root"
 )
