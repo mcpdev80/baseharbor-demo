@@ -2,6 +2,8 @@
 set -euo pipefail
 source "$DEMO_ROOT/tests/lib.sh"
 
+source_runtime="${CONTAINER_CLI:-docker}"
+
 fixture_root="$(mktemp -d)"
 trap 'rm -rf "$fixture_root"' EXIT
 fixture_repository="$fixture_root/repository"
@@ -15,8 +17,8 @@ export BASEHARBOR_TARGET="shell-ux-static"
 export BASEHARBOR_INSTALL_DIR="${BASEHARBOR_INSTALL_DIR:-$(dirname "$BAHA")}"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 "$BAHA" target new "$BASEHARBOR_TARGET" \
-  --runtime-provider docker \
-  --access local-docker \
+  --runtime-provider "$source_runtime" \
+  --access "local-$source_runtime" \
   --reference local \
   --scope default \
   --default >/dev/null

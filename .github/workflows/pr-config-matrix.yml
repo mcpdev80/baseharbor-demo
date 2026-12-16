@@ -75,8 +75,19 @@ jobs:
               tests/reconciliation/run.sh) selected[reconciliation]=1 ;;
               tests/team-authority/*) selected[team-authority]=1 ;;
               tests/gates.json)
-                only_team_registry_changed "$path" 'map(select(.name != "team-authority"))' || unresolved+=("$path")
-                selected[team-authority]=1 ;;
+                source_first=$(git show "$base:$path" | jq -cS '
+                  [ .[] | select(.name == "shell-ux") ] +
+                  [ .[] | select(.name == "init") ] +
+                  [ .[] | select(.name == "mcp") ] +
+                  [ .[] | select(.name != "shell-ux" and .name != "init" and .name != "mcp") ]')
+                if [[ "$source_first" == "$(jq -cS . "$path")" ]]; then
+                  static[init]=1; static[shell-ux]=1; mcp=true; guided=true
+                  release_native[guided]=1
+                elif only_team_registry_changed "$path" 'map(select(.name != "team-authority"))'; then
+                  selected[team-authority]=1
+                else
+                  unresolved+=("$path")
+                fi ;;
               tests/gate-resources.json)
                 only_team_registry_changed "$path" 'del(."team-authority")' || unresolved+=("$path")
                 selected[team-authority]=1 ;;

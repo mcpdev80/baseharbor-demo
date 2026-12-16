@@ -1012,6 +1012,15 @@ class ConsentTests(unittest.TestCase):
         self.assertLess(doctor, evidence)
         self.assertLess(evidence, later)
 
+    def test_source_only_targets_are_registered_before_managed_core(self):
+        tests = Path(__file__).parent
+        gates = json.loads((tests / "gates.json").read_text())
+        names = [gate["name"] for gate in gates]
+        for gate in ("shell-ux", "init", "mcp"):
+            with self.subTest(gate=gate):
+                self.assertLess(names.index(gate), names.index("config-matrix"))
+                self.assertLess(names.index(gate), names.index("guided"))
+
     def test_full_journey_resets_prior_sql_runtime_before_backup_restore(self):
         tests = Path(__file__).parent
         runner = (tests / "backup-restore" / "run.sh").read_text()
