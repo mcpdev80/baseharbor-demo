@@ -231,6 +231,14 @@ def capability_selection_response(match, text):
     keys.append("\n")
     return keys
 
+def renew_managed_owner(cwd, env):
+    if env.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1":
+        subprocess.run(
+            [sys.executable, str(ROOT / "tests/policy/reference-managed-owner.py")],
+            cwd=cwd, env=env, check=True, timeout=120,
+        )
+
+
 def run_tty(name, argv, rules, env=None, timeout=900, no_output_timeout=None,
             cwd=None, expected_returncodes=(0,), capture=False):
     """Run a single PTY-driven process.
@@ -244,6 +252,7 @@ def run_tty(name, argv, rules, env=None, timeout=900, no_output_timeout=None,
     merged_env = os.environ.copy()
     if env:
         merged_env.update(env)
+    renew_managed_owner(cwd or ROOT, merged_env)
 
     master, slave = pty.openpty()
     # Bubble Tea requires an actual terminal size; an uninitialized PTY can
