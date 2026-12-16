@@ -24,6 +24,38 @@ owner_spec.loader.exec_module(owner)
 
 
 class ConsentTests(unittest.TestCase):
+    def test_security_requires_the_actual_privileged_denial_and_checks_operator_before_exec(self):
+        test = Path(__file__).parent / "security/run.sh"
+        for reason, reached_exec in (
+                ("privileged containers bypass the documented workload isolation boundary", True),
+                ("authenticated BaseHarbor operator session is required", False)):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "tests").mkdir()
+                compose = "services:\n  demo-app:\n    restart: unless-stopped\n  postgres:\n"
+                (root / "compose.yaml").write_text(compose)
+                (root / "tests/lib.sh").write_text(
+                    'section() { :; }\n'
+                    'pass() { :; }\n'
+                    'reference_managed_owner() { echo owner >> "$ARTIFACT_DIR/trace"; }\n')
+                binary = root / "baha"
+                binary.write_text(
+                    '#!/bin/sh\n'
+                    'case "$2" in\n'
+                    '  preflight) echo preflight >>"$ARTIFACT_DIR/trace"; echo "$REASON" >&2; exit 1;;\n'
+                    '  exec) echo exec >>"$ARTIFACT_DIR/trace"; exit 42;;\n'
+                    'esac\n')
+                binary.chmod(0o700)
+                result = subprocess.run(
+                    ["bash", str(test)], capture_output=True, check=False,
+                    env={**os.environ, "DEMO_ROOT": str(root), "ARTIFACT_DIR": str(root),
+                         "BAHA": str(binary), "REASON": reason},
+                )
+                self.assertEqual(42 if reached_exec else 1, result.returncode, result.stderr)
+                expected = ["owner", "preflight", "owner", "exec"] if reached_exec else ["owner", "preflight"]
+                self.assertEqual(expected, (root / "trace").read_text().splitlines())
+                self.assertEqual(compose, (root / "compose.yaml").read_text())
+
     def test_lifecycle_retries_only_the_selected_managed_plan_read(self):
         test = Path(__file__).parent / "lifecycle/run.sh"
         for cause, resource, mode, succeeds in (

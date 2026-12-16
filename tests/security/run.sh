@@ -3,6 +3,7 @@ set -euo pipefail
 source "$DEMO_ROOT/tests/lib.sh"
 
 section "Workload security"
+reference_managed_owner
 tmp="$(mktemp)"
 cp "$DEMO_ROOT/compose.yaml" "$tmp"
 trap 'cp "$tmp" "$DEMO_ROOT/compose.yaml"; rm -f "$tmp"' EXIT
@@ -23,6 +24,7 @@ set +e
 rc=$?
 set -e
 test "$rc" -ne 0
+grep -Fq 'privileged containers bypass the documented workload isolation boundary' "$ARTIFACT_DIR/security-privileged.txt"
 pass "Workload Security" "privileged workload denied before mutation"
 
 cp "$tmp" "$DEMO_ROOT/compose.yaml"
@@ -31,6 +33,7 @@ rm -f "$tmp"
 
 
 section "TLS file binding boundary"
+reference_managed_owner
 
 (
   cd "$DEMO_ROOT"
@@ -129,6 +132,7 @@ security_api_post trace /api/trace '.export_configured==true'
 pass "TLS File Bindings" "environment exposes paths only; CA/cert/key material is mounted as files and consumed by the workload"
 
 section "Canonical development gateway security"
+reference_managed_owner
 
 (
   cd "$DEMO_ROOT"
