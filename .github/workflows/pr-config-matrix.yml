@@ -192,6 +192,7 @@ jobs:
         shell: bash
         run: bash .core-runtime-tools/scripts/ci-install-oras.sh
       - name: Prepare the pinned candidate for runtime gates
+        id: runtime_candidate
         if: steps.scope.outputs.gates != ''
         shell: bash
         env:
@@ -299,6 +300,6 @@ jobs:
               bash scripts/acceptance.sh "$gate"
           done
       - name: Clean up the candidate OCI registry
-        if: always() && steps.scope.outputs.gates != ''
+        if: always() && steps.runtime_candidate.outcome != 'skipped' && steps.runtime_candidate.outcome != ''
         shell: bash
         run: bash .core-runtime-tools/scripts/ci-local-oci-registry.sh cleanup
