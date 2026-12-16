@@ -241,6 +241,24 @@ def installation_remainder(previous, result):
     return next_plan
 
 
+def execute_confirmed(args, env, root):
+    if env.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1" and args[1:4] != ["platform", "local", "up"]:
+        # A consent plan can outlast the session that produced it. Check the
+        # same managed principal before the next, separately verified action.
+        owner_env = dict(env)
+        owner_env.pop("BASEHARBOR_PROVIDER_CHANGE_CONSENT", None)
+        owner = root / "tests/policy/reference-managed-owner.py"
+        try:
+            session = subprocess.run(
+                [sys.executable, str(owner)], env=owner_env, capture_output=True, timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(args, 78, b"", b"Managed Demo operator renewal timed out before consent.\n")
+        if session.returncode:
+            return subprocess.CompletedProcess(args, 78, b"", b"Managed Demo operator verification failed before consent.\n")
+    return subprocess.run(args, env=env, capture_output=True, timeout=900)
+
+
 def main():
     fixture = Path(os.environ["BASEHARBOR_DEMO_FIXTURE"]).resolve(strict=True)
     root = Path(os.environ["DEMO_ROOT"]).resolve(strict=True)
@@ -292,11 +310,11 @@ def main():
                     break
                 env["BASEHARBOR_PROVIDER_CHANGE_CONSENT"] = json.dumps(consent)
                 print("isolated-demo-fixture: acknowledge the exact current provider-impact plan", file=sys.stderr)
-                result = subprocess.run(args, env=env, capture_output=True, timeout=900)
+                result = execute_confirmed(args, env, root)
                 continue
             args = set_candidate_confirmation(args, digest)
             print("isolated-demo-fixture: acknowledge the exact current application source candidate", file=sys.stderr)
-            result = subprocess.run(args, env=env, capture_output=True, timeout=900)
+            result = execute_confirmed(args, env, root)
             continue
 
         try:
@@ -340,7 +358,7 @@ def main():
             if bundled:
                 args = set_candidate_confirmation(args, bundled.group(1))
 
-        result = subprocess.run(args, env=env, capture_output=True, timeout=900)
+        result = execute_confirmed(args, env, root)
     sys.stdout.buffer.write(result.stdout)
     sys.stderr.buffer.write(result.stderr)
     return result.returncode

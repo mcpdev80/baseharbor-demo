@@ -24,6 +24,98 @@ owner_spec.loader.exec_module(owner)
 
 
 class ConsentTests(unittest.TestCase):
+    def test_confirmed_fixture_action_renews_a_session_that_expired_during_planning(self):
+        digest = "d" * 64
+        challenge = subprocess.CompletedProcess([], 1, b"", json.dumps({
+            "contract_version": "v1",
+            "error": {
+                "code": "approval_required",
+                "cause": "impact-confirmation-required",
+                "details": {
+                    "version": "baseharbor.provider-impact/v1", "target": "demo-native",
+                    "plan_id": "e" * 64, "confirmations_required": 2, "complete": True, "destructive": True,
+                },
+                "next": (
+                    "Review the current concrete provider impact plan and explicitly acknowledge its required stages; "
+                    f"data deletion requires separate explicit consent. Candidate: --confirm-candidate {digest}"
+                ),
+            },
+        }).encode())
+        refused = subprocess.CompletedProcess([], 41, b"", b"fixture operator session expired")
+        passed = subprocess.CompletedProcess([], 0, b"", b"")
+        for mode, expected, events in (
+            ("managed", 0, ["plan", "owner", "confirmed"]),
+            ("managed-failed", 78, ["plan", "owner"]),
+            ("atomic", 41, ["plan", "confirmed"]),
+            ("bootstrap", 41, ["plan", "confirmed"]),
+        ):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                config, data = root / "config", root / "data"
+                config.mkdir()
+                data.mkdir()
+                binary = root / "baha"
+                binary.touch()
+                calls = []
+
+                def run(args, **kwargs):
+                    if args[0] == sys.executable:
+                        calls.append("owner")
+                        self.assertEqual(Path(args[1]), root / "tests/policy/reference-managed-owner.py")
+                        self.assertNotIn("BASEHARBOR_PROVIDER_CHANGE_CONSENT", kwargs["env"])
+                        return refused if mode == "managed-failed" else passed
+                    if "--confirm-candidate" not in args:
+                        calls.append("plan")
+                        return challenge
+                    calls.append("confirmed")
+                    self.assertEqual(args[args.index("--confirm-candidate") + 1], digest)
+                    self.assertEqual(
+                        json.loads(kwargs["env"]["BASEHARBOR_PROVIDER_CHANGE_CONSENT"]),
+                        {"plan_id": "e" * 64, "first": True, "second": True, "delete_data": True},
+                    )
+                    return passed if "owner" in calls else refused
+
+                command = ["platform", "local", "up"] if mode == "bootstrap" else ["app", "up"]
+                settings = {
+                    "BASEHARBOR_DEMO_FIXTURE": str(root),
+                    "BASEHARBOR_TARGET": "demo-native",
+                    "DEMO_ROOT": str(root),
+                    "XDG_DATA_HOME": str(data),
+                    "XDG_CONFIG_HOME": str(config),
+                    "BAHA": str(binary),
+                    "BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER": "0" if mode == "atomic" else "1",
+                }
+                with mock.patch.dict(os.environ, settings), mock.patch.object(
+                    sys, "argv", ["fixture-consent.py", str(binary), *command, "--yes"],
+                ), mock.patch.object(Path, "cwd", return_value=root), mock.patch.object(
+                    subprocess, "run", side_effect=run,
+                ), contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), contextlib.redirect_stderr(
+                    io.TextIOWrapper(io.BytesIO()),
+                ):
+                    self.assertEqual(fixture.main(), expected)
+                self.assertEqual(calls, events)
+
+    def test_managed_owner_refuses_a_cached_session_from_a_different_operator(self):
+        with tempfile.TemporaryDirectory(prefix="baseharbor-demo-fixture.") as temporary:
+            root = Path(temporary)
+            trusted = {"issuer": "https://issuer.localhost/realms/bh-operators-dev", "subject": "first-owner"}
+            (root / "reference-operator.json").write_text(json.dumps({
+                "username": "demo-owner", "password": "test-private", "identity": trusted,
+            }))
+            settings = {
+                "BASEHARBOR_DEMO_FIXTURE": str(root), "BASEHARBOR_STATE_DIR": "",
+                "XDG_DATA_HOME": str(root / "data"), "XDG_CONFIG_HOME": str(root / "config"),
+                "BASEHARBOR_TARGET": "demo-native", "BAHA": "fixture-baha",
+            }
+            with mock.patch.dict(os.environ, settings), mock.patch.object(sys, "argv", ["reference-managed-owner.py"]):
+                with mock.patch.object(owner, "verified_managed_identity", return_value=trusted):
+                    self.assertIsNone(owner.main())
+                with mock.patch.object(owner, "verified_managed_identity", return_value=dict(trusted, subject="other")), \
+                        mock.patch.object(owner.pty, "openpty") as open_pty:
+                    with self.assertRaisesRegex(owner.EnrollmentError, "^verified-operator-mismatch$"):
+                        owner.main()
+                    open_pty.assert_not_called()
+
     def test_config_matrix_renews_managed_session_before_follow_up_operations(self):
         test = Path(__file__).parent / "config-matrix/run.sh"
         with tempfile.TemporaryDirectory() as temporary:
