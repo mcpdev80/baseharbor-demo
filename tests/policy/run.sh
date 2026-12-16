@@ -59,8 +59,8 @@ TARGET
   cd "$DEMO_ROOT"
   "$BAHA" platform organization set --source local --location "$policy_org" --environment "$policy_environment" -o json \
     > "$ARTIFACT_DIR/policy-organization-active.json"
-  "$BAHA" app policy explain -e "$policy_environment" | tee "$ARTIFACT_DIR/policy-explain.txt"
-  "$BAHA" app policy check -e "$policy_environment" | tee "$ARTIFACT_DIR/policy-check.txt"
+  "$BAHA" app policy explain -e "$policy_environment" | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/policy-explain.txt"
+  "$BAHA" app policy check -e "$policy_environment" | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/policy-check.txt"
   if run_json policy-check "$BAHA" app policy check -e "$policy_environment" -o json; then
     :
   else

@@ -14,7 +14,7 @@ fi
 
 test -s "$DEMO_ROOT/baseharbor.yaml"
 
-"$BAHA" app list --all-targets | tee "$ARTIFACT_DIR/full-destroy-before.txt"
+"$BAHA" app list --all-targets | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/full-destroy-before.txt"
 grep -q 'demo' "$ARTIFACT_DIR/full-destroy-before.txt"
 
 fixture_recovery="$XDG_DATA_HOME/baseharbor-recovery/$BASEHARBOR_TARGET/openbao-recovery.json"
@@ -27,7 +27,7 @@ if [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then
   fi
 fi
 
-run_consented "$BAHA" platform destroy --yes | tee "$ARTIFACT_DIR/full-destroy.txt"
+run_consented "$BAHA" platform destroy --yes | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/full-destroy.txt"
 
 jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recovery" \
   --arg recovery_contract "${BASEHARBOR_SOURCE_REF:+preserve}" \

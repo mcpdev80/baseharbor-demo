@@ -24,6 +24,31 @@ owner_spec.loader.exec_module(owner)
 
 
 class ConsentTests(unittest.TestCase):
+    def test_fixture_capture_preserves_bytes_without_the_host_tee(self):
+        repository = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = bytes(range(256)) * 1024
+            artifact = root / "capture"
+            copier = repository / "tests/backup-restore/copy_stream.py"
+            for pipeline, expected_output in (('', payload), (' | head -c 9', payload[:9])):
+                with self.subTest(pipeline=pipeline):
+                    result = subprocess.run(
+                        ["bash", "-o", "pipefail", "-c", '"$@"' + pipeline,
+                         "capture", sys.executable, str(copier), str(artifact)],
+                        input=payload, capture_output=True, check=False,
+                    )
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(expected_output, result.stdout)
+                    self.assertEqual(payload, artifact.read_bytes())
+            failed = subprocess.run(
+                ["bash", "-o", "pipefail", "-c", '(printf data; exit 42) | "$@"',
+                 "capture", sys.executable, str(copier), str(artifact)],
+                capture_output=True, check=False,
+            )
+            self.assertEqual(42, failed.returncode, failed.stderr)
+            self.assertEqual(b"data", artifact.read_bytes())
+
     def test_security_requires_the_actual_privileged_denial_and_checks_operator_before_exec(self):
         test = Path(__file__).parent / "security/run.sh"
         for reason, reached_exec in (
@@ -59,6 +84,7 @@ class ConsentTests(unittest.TestCase):
 
     def test_lifecycle_retries_only_the_selected_managed_plan_read(self):
         test = Path(__file__).parent / "lifecycle/run.sh"
+        copier = (test.parent.parent / "backup-restore/copy_stream.py").resolve()
         for cause, resource, mode, succeeds in (
                 ("operator_authentication_required", "demo-native/dev", "1", True),
                 ("operator_authentication_required", "other/dev", "1", False),
@@ -67,6 +93,8 @@ class ConsentTests(unittest.TestCase):
             with self.subTest(cause=cause, resource=resource, mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "tests").mkdir()
+                (root / "tests/backup-restore").mkdir()
+                (root / "tests/backup-restore/copy_stream.py").symlink_to(copier)
                 (root / "baseharbor.yaml").write_text("fixture\n")
                 (root / "tests/lib.sh").write_text(
                     'section() { :; }\n'
@@ -650,12 +678,12 @@ class ConsentTests(unittest.TestCase):
             )
 
         self.assertEqual(result.returncode, 37)
-        self.assertRegex(result.stderr, r"policy gate unexpected ERR: .*/tests/policy/run\.sh:\d+: assertion command failed \(exit 37\): tee\\ ")
+        self.assertRegex(result.stderr, r"policy gate unexpected ERR: .*/tests/policy/run\.sh:\d+: assertion command failed \(exit 37\): python3\\ .*copy_stream\.py")
         self.assertEqual(result.stderr.count("policy gate unexpected ERR:"), 1)
         self.assertNotIn("must-not-appear", result.stdout + result.stderr)
         self.assertRegex(
             failure_text,
-            r".*/tests/policy/run\.sh:\d+: assertion command failed \(exit 37\): tee\\ ",
+            r".*/tests/policy/run\.sh:\d+: assertion command failed \(exit 37\): python3\\ .*copy_stream\.py",
         )
         self.assertEqual(report_result.returncode, 1)
         self.assertIn("Acceptance groups", report_result.stdout)
@@ -792,7 +820,9 @@ class ConsentTests(unittest.TestCase):
         self.assertIn('operator_test_idp_setup dev', runner)
         self.assertIn('operator_test_idp_cleanup', runner)
         self.assertIn('deployment_registry="$state_root/targets/$BASEHARBOR_TARGET/deployments"', runner)
-        self.assertIn('"$BAHA" app list --all-targets | tee "$ARTIFACT_DIR/full-destroy-before.txt"', runner)
+        self.assertIn('"$BAHA" app list --all-targets | '
+                      'python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" '
+                      '"$ARTIFACT_DIR/full-destroy-before.txt"', runner)
         self.assertNotIn('"$BAHA" --no-color app list --all-targets', runner)
         self.assertNotIn('Error: target \\"$BASEHARBOR_TARGET\\" is not configured', runner)
         self.assertIn('.destroyed == true and .all == true and .preview == false', runner)

@@ -62,11 +62,12 @@ jobs:
               tests/shell-ux/run.sh) static[shell-ux]=1 ;;
               tests/static-adopt-fixture.py) static[init]=1; static[shell-ux]=1 ;;
               tests/atomic-bootstrap.sh|tests/core-bootstrap.sh) release_native[guided]=1; release_native[lifecycle]=1 ;;
-              tests/backup-restore/run.sh|tests/recovery-continuity.py|tests/debug-restore-route/run.sh|tests/debug-restore-demo-route/run.sh) release_native[backup-restore]=1 ;;
+              tests/backup-restore/run.sh|tests/backup-restore/copy_stream.py|tests/recovery-continuity.py|tests/debug-restore-route/run.sh|tests/debug-restore-demo-route/run.sh) release_native[backup-restore]=1 ;;
               tests/data-capabilities/*) release_native[data-capabilities]=1 ;;
               tests/failure/run.sh) release_native[failure]=1 ;;
               tests/identity/run.sh|tests/debug-keycloak-runtime/run.sh) release_native[identity]=1 ;;
               tests/lifecycle/run.sh) release_native[lifecycle]=1 ;;
+              tests/observability/run.sh) release_native[observability]=1 ;;
               tests/security/run.sh) release_native[security]=1 ;;
               tests/debug-cleanup-provenance-order/run.sh) selected[full-destroy]=1 ;;
               tests/debug-reconciliation-runtime/run.sh) selected[reconciliation]=1 ;;
