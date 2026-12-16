@@ -160,6 +160,23 @@ def flow_ready(core_path, exit_code, timeout=30):
 
 
 class ConsentCaptureRegression(unittest.TestCase):
+    def test_guided_queue_prompt_accepts_detected_names_and_supplies_missing_default(self):
+        prototype = next(rule for rule in drive.init_rules
+                         if rule.pattern.pattern.startswith("Messaging queue instances"))
+        prompt = "Messaging queue instances (comma-separated)"
+        fake_cli = "import sys; print(sys.argv[1] + ': ', end='', flush=True); sys.exit(input() != sys.argv[2])"
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(
+            drive, "ARTIFACT_DIR", Path(temporary)
+        ):
+            for label, answer in ((prompt, "default"), (prompt + " [jobs]", "")):
+                with self.subTest(label=label):
+                    rule = drive.Rule(prototype.pattern.pattern, prototype.response,
+                                      callback=prototype.callback)
+                    drive.run_tty(
+                        "guided-queue", [sys.executable, "-c", fake_cli, label, answer],
+                        [rule], cwd=temporary, timeout=3, no_output_timeout=1,
+                    )
+
     def test_feature_probe_requires_successful_canonical_usage(self):
         argv = ["baha", "--verbose", "app", "up"]
         supported = "Usage:\n  baha app up [NAME] [--confirm-candidate <digest>]\n"
