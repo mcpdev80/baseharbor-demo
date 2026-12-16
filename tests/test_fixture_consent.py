@@ -238,6 +238,32 @@ class ConsentTests(unittest.TestCase):
                         owner.main()
                     open_pty.assert_not_called()
 
+    def test_owner_refresh_reauthenticates_only_the_pinned_fixture_owner(self):
+        with tempfile.TemporaryDirectory(prefix="baseharbor-demo-fixture.") as directory:
+            root = Path(directory)
+            trusted = {"issuer": "https://issuer.example", "subject": "existing"}
+            (root / "reference-operator.json").write_text(json.dumps({
+                "username": "demo-owner", "password": "fixture-only", "identity": trusted,
+            }))
+            env = {"BASEHARBOR_DEMO_FIXTURE": str(root), "BAHA": "fixture-baha",
+                   "XDG_DATA_HOME": str(root / "data"), "XDG_CONFIG_HOME": str(root / "config"),
+                   "BASEHARBOR_TARGET": "demo-podman"}
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(sys, "argv", ["reference-managed-owner.py", "--refresh"]), \
+                 mock.patch.object(owner, "managed_trust_file", return_value=root / "ca.pem"), \
+                 mock.patch.object(owner, "authenticate_fixture_owner") as authenticate:
+                with mock.patch.object(owner, "verified_managed_identity", return_value=trusted):
+                    owner.main()
+                authenticate.assert_called_once()
+                self.assertIn("login", authenticate.call_args.args[0])
+                self.assertFalse(authenticate.call_args.args[4])
+                authenticate.reset_mock()
+                with mock.patch.object(owner, "verified_managed_identity",
+                                       return_value=dict(trusted, subject="other")):
+                    with self.assertRaisesRegex(owner.EnrollmentError, "^verified-operator-mismatch$"):
+                        owner.main()
+                authenticate.assert_not_called()
+
     def test_config_matrix_renews_managed_session_before_follow_up_operations(self):
         test = Path(__file__).parent / "config-matrix/run.sh"
         with tempfile.TemporaryDirectory() as temporary:

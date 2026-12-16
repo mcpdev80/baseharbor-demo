@@ -231,12 +231,12 @@ def capability_selection_response(match, text):
     keys.append("\n")
     return keys
 
-def renew_managed_owner(cwd, env):
+def renew_managed_owner(cwd, env, *, refresh=False):
     if env.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1":
-        subprocess.run(
-            [sys.executable, str(ROOT / "tests/policy/reference-managed-owner.py")],
-            cwd=cwd, env=env, check=True, timeout=120,
-        )
+        command = [sys.executable, str(ROOT / "tests/policy/reference-managed-owner.py")]
+        if refresh:
+            command.append("--refresh")
+        subprocess.run(command, cwd=cwd, env=env, check=True, timeout=120)
 
 
 def run_tty(name, argv, rules, env=None, timeout=900, no_output_timeout=None,

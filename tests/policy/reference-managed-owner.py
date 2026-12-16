@@ -316,7 +316,9 @@ def authenticate_fixture_owner(command, trust, username, password, register, exp
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--fresh", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fresh", action="store_true")
+    mode.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     fixture = Path(os.environ["BASEHARBOR_DEMO_FIXTURE"]).resolve()
     data = fixture / "data"
@@ -346,7 +348,8 @@ def main():
         if identity is not None:
             if identity != expected_identity:
                 raise EnrollmentError("verified-operator-mismatch")
-            return
+            if not args.refresh:
+                return
         username, password = account["username"], account["password"]
         headless = account.get("headless", False)
         command = [binary, "access", "login", "-e", "dev", "--no-browser"]

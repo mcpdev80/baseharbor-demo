@@ -330,9 +330,11 @@ def new_application(parent, name, *, sql=False, decision="run", native=True, env
             apply_changes_rule(decision, require_provider_changes=sql),
             Rule(r"Is this installation running on a machine where you write code\?.*?Choice \[1\]:\s*$", "1\n", optional=True),
             Rule(r"PostgreSQL host port \[\d+\]:\s*$", "\n", optional=True)])
+    env = {"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})}
+    # New can wait at several prompts before it first enforces operator auth.
+    renew_managed_owner(ROOT, {**os.environ, **env}, refresh=True)
     run_tty("new-edit-" + name, [BAHA, "app", "setup", "new"], rules, cwd=ROOT,
-            env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
-            timeout=600, no_output_timeout=90)
+            env=env, timeout=600, no_output_timeout=90)
     if decision in ("no", "cancel", "eof"):
         assert_unchanged(before, parent, native)
         if project.exists():
