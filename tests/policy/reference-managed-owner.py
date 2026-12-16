@@ -69,7 +69,7 @@ class EnrollmentError(RuntimeError):
 
 
 class KeycloakSessionError(EnrollmentError):
-    """The issuer asked the browser to start a new authentication session."""
+    """The verified issuer rejected the fixture owner's authentication form."""
 
 
 def wait_for(master, buffer, pattern, phase, seconds=PROMPT_TIMEOUT):
@@ -122,7 +122,7 @@ def parse_page(response):
     return page
 
 
-def open_flow_page(client, request, phase, callback=None, *, renew=False):
+def open_flow_page(client, request, phase, callback=None, *, renewal_form=""):
     try:
         return client.open(request, timeout=25)
     except HTTPError as exc:
@@ -132,24 +132,18 @@ def open_flow_page(client, request, phase, callback=None, *, renew=False):
                 callback.scheme, callback.netloc, callback.path
             ):
                 phase = "operator-callback"
-            elif renew and exc.code == 400:
+            elif renewal_form and exc.code == 400:
                 form = urlsplit(request.full_url)
                 if (response_url.scheme, response_url.netloc, response_url.path) == (
-                    form.scheme, form.netloc, form.path
-                ) and form.path.endswith("/login-actions/authenticate"):
-                    page = exc.read(64 * 1024).lower()
-                    if any(message in page for message in (
-                        b"restart login cookie not found",
-                        b"an error occurred, please login again through your application",
-                        b"login timeout. please sign in again",
-                    )):
-                        raise KeycloakSessionError(f"{phase}-http-400-keycloak-session") from exc
+                    form.scheme, form.netloc, renewal_form
+                ):
+                    raise KeycloakSessionError(f"{phase}-http-400-keycloak-session") from exc
         raise EnrollmentError(f"{phase}-http-{exc.code}") from exc
     except (URLError, TimeoutError) as exc:
         raise EnrollmentError(f"{phase}-unavailable") from exc
 
 
-def submit_web_flow(client, url, origin, callback, username, password, register):
+def submit_web_flow(client, url, origin, callback, username, password, register, renewal_form):
     def issuer_url(page_url, link):
         resolved = urljoin(page_url, link)
         destination = urlsplit(resolved)
@@ -175,19 +169,30 @@ def submit_web_flow(client, url, origin, callback, username, password, register)
     if register:
         fields.update(firstName="Demo", lastName="Fixture", email=username + "@example.invalid",
                       **{"password-confirm": password})
-    request = Request(issuer_url(page_url, action), urlencode(fields).encode(), method="POST")
-    with open_flow_page(client, request, "operator-form-submit", callback, renew=not register) as result:
+    form_url = issuer_url(page_url, action)
+    if renewal_form and urlsplit(form_url).path != renewal_form:
+        raise EnrollmentError("verified-operator-form")
+    request = Request(form_url, urlencode(fields).encode(), method="POST")
+    with open_flow_page(client, request, "operator-form-submit", callback, renewal_form=renewal_form) as result:
         if b"BaseHarbor login successful" not in result.read():
             raise EnrollmentError("operator-callback-missing")
 
 
-def complete_web_flow(url, trust, username, password, register):
+def complete_web_flow(url, trust, username, password, register, expected_issuer=""):
     origin = urlsplit(url)
     callback = urlsplit(parse_qs(origin.query)["redirect_uri"][0])
     if origin.scheme != "https" or not origin.hostname.endswith(".localhost"):
         raise EnrollmentError("verified-issuer-origin")
     if callback.scheme != "http" or callback.hostname != "127.0.0.1" or callback.path != "/callback":
         raise EnrollmentError("verified-callback-origin")
+    renewal_form = ""
+    if expected_issuer:
+        issuer = urlsplit(expected_issuer)
+        if (origin.scheme, origin.netloc, origin.path) != (
+            issuer.scheme, issuer.netloc, issuer.path + "/protocol/openid-connect/auth"
+        ):
+            raise EnrollmentError("verified-operator-issuer")
+        renewal_form = issuer.path + "/login-actions/authenticate"
 
     resolve = socket.getaddrinfo
 
@@ -197,19 +202,11 @@ def complete_web_flow(url, trust, username, password, register):
     socket.getaddrinfo = resolve_fixture_host
     try:
         tls = ssl.create_default_context(cafile=str(trust))
-        for attempt in range(2):
-            client = build_opener(
-                ProxyHandler({}), HTTPCookieProcessor(CookieJar()), LocalRedirects(origin, callback),
-                HTTPSHandler(context=tls),
-            )
-            try:
-                submit_web_flow(client, url, origin, callback, username, password, register)
-            except KeycloakSessionError:
-                if attempt:
-                    raise
-                print("Restarting the managed Demo browser session after a Keycloak session error", flush=True)
-            else:
-                return
+        client = build_opener(
+            ProxyHandler({}), HTTPCookieProcessor(CookieJar()), LocalRedirects(origin, callback),
+            HTTPSHandler(context=tls),
+        )
+        submit_web_flow(client, url, origin, callback, username, password, register, renewal_form)
     finally:
         socket.getaddrinfo = resolve
 
@@ -238,6 +235,40 @@ def verified_managed_identity(binary, target):
     return {"issuer": issuer, "subject": subject}
 
 
+def authenticate_owner(command, trust, username, password, register, expected_issuer):
+    master, slave = pty.openpty()
+    try:
+        try:
+            process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM="dumb"))
+        finally:
+            os.close(slave)
+
+        try:
+            output = bytearray()
+            url = get_authorization_url(master, output)
+            try:
+                complete_web_flow(url, trust, username, password, register, expected_issuer)
+            except EnrollmentError:
+                raise
+            except Exception as exc:
+                raise EnrollmentError("verified-browser-flow") from exc
+            if register:
+                wait_for(master, output, rb"Initial tenant: [^\r\n]+\(created=true\)", "initial-tenant")
+            wait_for(master, output, rb"Authenticated operator:", "verified-operator")
+            if process.wait(timeout=12) != 0:
+                raise EnrollmentError("session-persistence")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+    finally:
+        os.close(master)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fresh", action="store_true")
@@ -254,58 +285,39 @@ def main():
     binary = os.environ["BAHA"]
     target = os.environ["BASEHARBOR_TARGET"]
     credentials = fixture / "reference-operator.json"
+    expected_identity = None
     if args.fresh:
         username = "demo-owner-" + secrets.token_hex(4)
         password = secrets.token_urlsafe(27) + "!Aa3"
         command = [binary, "access", "tenant", "init", "-e", "dev", "--no-browser"]
     else:
         account = json.loads(credentials.read_text())
+        expected_identity = account["identity"]
         identity = verified_managed_identity(binary, target)
         if identity is not None:
-            if identity != account["identity"]:
+            if identity != expected_identity:
                 raise EnrollmentError("verified-operator-mismatch")
             return
         username, password = account["username"], account["password"]
         command = [binary, "access", "login", "-e", "dev", "--no-browser"]
 
-    master, slave = pty.openpty()
+    expected_issuer = expected_identity["issuer"] if expected_identity else ""
     try:
-        process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM="dumb"))
-    finally:
-        os.close(slave)
-
-    output = bytearray()
-    try:
-        url = get_authorization_url(master, output)
-        try:
-            complete_web_flow(url, trust, username, password, args.fresh)
-        except EnrollmentError:
+        authenticate_owner(command, trust, username, password, args.fresh, expected_issuer)
+    except KeycloakSessionError:
+        if args.fresh:
             raise
-        except Exception as exc:
-            raise EnrollmentError("verified-browser-flow") from exc
-        if args.fresh:
-            wait_for(master, output, rb"Initial tenant: [^\r\n]+\(created=true\)", "initial-tenant")
-        wait_for(master, output, rb"Authenticated operator:", "verified-operator")
-        if process.wait(timeout=12) != 0:
-            raise EnrollmentError("session-persistence")
-        identity = verified_managed_identity(binary, target)
-        if identity is None or (not args.fresh and identity != account["identity"]):
-            raise EnrollmentError("verified-operator-mismatch")
-        if args.fresh:
-            pending = credentials.with_suffix(".tmp")
-            with os.fdopen(os.open(pending, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as stream:
-                json.dump({"username": username, "password": password, "identity": identity}, stream)
-            pending.replace(credentials)
-        print("Verified the managed Demo operator")
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        os.close(master)
+        print("Restarting managed Demo login with a new CLI challenge after the verified issuer rejected the form", flush=True)
+        authenticate_owner(command, trust, username, password, False, expected_issuer)
+    identity = verified_managed_identity(binary, target)
+    if identity is None or (expected_identity is not None and identity != expected_identity):
+        raise EnrollmentError("verified-operator-mismatch")
+    if args.fresh:
+        pending = credentials.with_suffix(".tmp")
+        with os.fdopen(os.open(pending, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as stream:
+            json.dump({"username": username, "password": password, "identity": identity}, stream)
+        pending.replace(credentials)
+    print("Verified the managed Demo operator")
 
 
 if __name__ == "__main__":
