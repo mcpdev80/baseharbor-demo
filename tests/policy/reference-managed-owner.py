@@ -214,6 +214,30 @@ def complete_web_flow(url, trust, username, password, register):
         socket.getaddrinfo = resolve
 
 
+def verified_managed_identity(binary, target):
+    result = subprocess.run(
+        [binary, "access", "whoami", "-e", "dev", "--no-input", "--json"],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=12,
+    )
+    if result.returncode:
+        return None
+    observation = json.loads(result.stdout)
+    actor = observation.get("actor", {})
+    issuer, subject = actor.get("issuer", ""), actor.get("subject", "")
+    origin = urlsplit(issuer)
+    if (
+        observation.get("target") != target
+        or observation.get("environment") != "dev"
+        or actor.get("mode") != "authenticated"
+        or origin.scheme != "https"
+        or not (origin.hostname or "").endswith(".localhost")
+        or origin.path != "/realms/bh-operators-dev"
+        or not subject
+    ):
+        raise EnrollmentError("verified-operator-identity")
+    return {"issuer": issuer, "subject": subject}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fresh", action="store_true")
@@ -228,27 +252,20 @@ def main():
         raise ValueError("operator enrollment requires the isolated Demo fixture")
     trust = managed_trust_file(fixture)
     binary = os.environ["BAHA"]
-    whoami = [binary, "access", "whoami", "-e", "dev", "--no-input", "--json"]
-    if not args.fresh:
-        result = subprocess.run(whoami, stdin=subprocess.DEVNULL, capture_output=True, timeout=12)
-        if result.returncode == 0:
-            actor = json.loads(result.stdout).get("actor", {})
-            origin = urlsplit(actor.get("issuer", ""))
-            if (
-                actor.get("mode") != "trusted-local"
-                and origin.scheme == "https"
-                and (origin.hostname or "").endswith(".localhost")
-                and origin.path == "/realms/bh-operators-dev"
-            ):
-                return
-
+    target = os.environ["BASEHARBOR_TARGET"]
     credentials = fixture / "reference-operator.json"
     if args.fresh:
         username = "demo-owner-" + secrets.token_hex(4)
         password = secrets.token_urlsafe(27) + "!Aa3"
         command = [binary, "access", "tenant", "init", "-e", "dev", "--no-browser"]
     else:
-        username, password = json.loads(credentials.read_text())
+        account = json.loads(credentials.read_text())
+        identity = verified_managed_identity(binary, target)
+        if identity is not None:
+            if identity != account["identity"]:
+                raise EnrollmentError("verified-operator-mismatch")
+            return
+        username, password = account["username"], account["password"]
         command = [binary, "access", "login", "-e", "dev", "--no-browser"]
 
     master, slave = pty.openpty()
@@ -271,10 +288,13 @@ def main():
         wait_for(master, output, rb"Authenticated operator:", "verified-operator")
         if process.wait(timeout=12) != 0:
             raise EnrollmentError("session-persistence")
+        identity = verified_managed_identity(binary, target)
+        if identity is None or (not args.fresh and identity != account["identity"]):
+            raise EnrollmentError("verified-operator-mismatch")
         if args.fresh:
             pending = credentials.with_suffix(".tmp")
             with os.fdopen(os.open(pending, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as stream:
-                json.dump([username, password], stream)
+                json.dump({"username": username, "password": password, "identity": identity}, stream)
             pending.replace(credentials)
         print("Verified the managed Demo operator")
     finally:
