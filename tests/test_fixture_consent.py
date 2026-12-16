@@ -44,8 +44,9 @@ class ConsentTests(unittest.TestCase):
         refused = subprocess.CompletedProcess([], 41, b"", b"fixture operator session expired")
         passed = subprocess.CompletedProcess([], 0, b"", b"")
         for mode, expected, events in (
-            ("managed", 0, ["plan", "owner", "confirmed"]),
-            ("managed-failed", 78, ["plan", "owner"]),
+            ("managed", 0, ["owner", "plan", "owner", "confirmed"]),
+            ("managed-failed", 78, ["owner"]),
+            ("managed-confirmation-failed", 78, ["owner", "plan", "owner"]),
             ("atomic", 41, ["plan", "confirmed"]),
             ("bootstrap", 41, ["plan", "confirmed"]),
         ):
@@ -56,6 +57,7 @@ class ConsentTests(unittest.TestCase):
                 data.mkdir()
                 binary = root / "baha"
                 binary.touch()
+                (root / "reference-operator.json").touch()
                 calls = []
 
                 def run(args, **kwargs):
@@ -63,7 +65,9 @@ class ConsentTests(unittest.TestCase):
                         calls.append("owner")
                         self.assertEqual(Path(args[1]), root / "tests/policy/reference-managed-owner.py")
                         self.assertNotIn("BASEHARBOR_PROVIDER_CHANGE_CONSENT", kwargs["env"])
-                        return refused if mode == "managed-failed" else passed
+                        if mode == "managed-failed" or (mode == "managed-confirmation-failed" and "plan" in calls):
+                            return refused
+                        return passed
                     if "--confirm-candidate" not in args:
                         calls.append("plan")
                         return challenge
@@ -1011,6 +1015,15 @@ class ConsentTests(unittest.TestCase):
         self.assertLess(immediate, doctor)
         self.assertLess(doctor, evidence)
         self.assertLess(evidence, later)
+
+    def test_guided_checks_the_managed_owner_before_each_authenticated_read(self):
+        guided = (Path(__file__).parent / "guided" / "run.sh").read_text()
+        self.assertIn('reference_managed_owner >&2 || return', guided)
+        for command in ("app status --verbose", "app doctor", "system domain",
+                        "system credentials", "app status -o json"):
+            with self.subTest(command=command):
+                self.assertIn(f"read_guided_state {command}", guided)
+                self.assertNotIn(f'"$BAHA" {command}', guided)
 
     def test_source_only_targets_are_registered_before_managed_core(self):
         tests = Path(__file__).parent

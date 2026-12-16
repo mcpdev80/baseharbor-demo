@@ -241,10 +241,10 @@ def installation_remainder(previous, result):
     return next_plan
 
 
-def execute_confirmed(args, env, root):
+def execute_with_owner(args, env, root):
     if env.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1" and args[1:4] != ["platform", "local", "up"]:
-        # A consent plan can outlast the session that produced it. Check the
-        # same managed principal before the next, separately verified action.
+        # Long native checks can outlast the fixture session. Before reading
+        # the plan or acting on a consent, verify the same managed principal.
         owner_env = dict(env)
         owner_env.pop("BASEHARBOR_PROVIDER_CHANGE_CONSENT", None)
         owner = root / "tests/policy/reference-managed-owner.py"
@@ -280,7 +280,12 @@ def main():
         args.append("--json")
     env = dict(os.environ)
     env.pop("BASEHARBOR_PROVIDER_CHANGE_CONSENT", None)
-    result = subprocess.run(args, env=env, capture_output=True, timeout=900)
+    # An early bootstrap failure may leave no enrolled operator. Preserve its
+    # original cleanup/diagnostic path when there is no fixture session yet.
+    if (fixture / "reference-operator.json").is_file():
+        result = execute_with_owner(args, env, root)
+    else:
+        result = subprocess.run(args, env=env, capture_output=True, timeout=900)
     previous_plan = None
     consent = None
     for _ in range(64):
@@ -310,11 +315,11 @@ def main():
                     break
                 env["BASEHARBOR_PROVIDER_CHANGE_CONSENT"] = json.dumps(consent)
                 print("isolated-demo-fixture: acknowledge the exact current provider-impact plan", file=sys.stderr)
-                result = execute_confirmed(args, env, root)
+                result = execute_with_owner(args, env, root)
                 continue
             args = set_candidate_confirmation(args, digest)
             print("isolated-demo-fixture: acknowledge the exact current application source candidate", file=sys.stderr)
-            result = execute_confirmed(args, env, root)
+            result = execute_with_owner(args, env, root)
             continue
 
         try:
@@ -358,7 +363,7 @@ def main():
             if bundled:
                 args = set_candidate_confirmation(args, bundled.group(1))
 
-        result = execute_confirmed(args, env, root)
+        result = execute_with_owner(args, env, root)
     sys.stdout.buffer.write(result.stdout)
     sys.stderr.buffer.write(result.stderr)
     return result.returncode
