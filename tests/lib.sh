@@ -64,7 +64,7 @@ fail() {
 
 assert_local_core_ready() {
   local report="$1"
-  if ! "$BAHA" platform local doctor --no-input -o json >"$report" ||
+  if ! "$BAHA" platform local doctor --json </dev/null >"$report" ||
      ! jq -e '.ready == true' "$report" >/dev/null; then
     cat "$report" >&2
     return 1
