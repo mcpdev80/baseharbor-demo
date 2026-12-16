@@ -541,11 +541,7 @@ def run_guided_consent_flow(binary, rules):
     argv = [binary, "--verbose", "app", "up"]
     # The full reference can provision every provider on a cold engine.
     # Keep the separate silent-process watchdog for both fixture modes.
-    full_reference = (
-        binary == BAHA
-        and os.environ.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1"
-        and os.environ.get("DEMO_ATOMIC_GATE") != "1"
-    )
+    full_reference = binary == BAHA and os.environ.get("DEMO_ATOMIC_GATE") != "1"
     convergence_timeout = 900 if full_reference else 600
     # Rule objects are stateful within one PTY session. This flow performs two
     # separate `up` processes when candidate consent is required, so each
