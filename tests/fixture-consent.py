@@ -16,6 +16,11 @@ def current_consent(value):
         raise ValueError("not a current provider-plan refusal")
     details = error.get("details", {})
     plan = details.get("scope", details)
+    return consent_for_plan(plan)
+
+
+def consent_for_plan(plan):
+    """Validate the immutable provider-impact plan before acknowledging it."""
     if plan.get("version") not in {"baseharbor.provider-impact/v1", "baseharbor.provider-impact-scope/v1"}:
         raise ValueError("unsupported impact contract")
     if not re.fullmatch(r"[0-9a-f]{64}", plan.get("plan_id", "")):
@@ -30,13 +35,59 @@ def current_consent(value):
     return {"plan_id": plan["plan_id"], "first": True, "second": count == 2, "delete_data": plan["destructive"]}
 
 
+_PROVIDER_PLAN_HEADER = "Achtung: review the concrete consequences and required acknowledgements below.\n"
+_PROVIDER_PLAN_REFUSAL = (
+    "Error\n"
+    "  provider change: impact-confirmation-required\n"
+    "\n"
+    "What to do\n"
+    "  Review the current concrete provider impact plan and explicitly acknowledge its required stages; data deletion requires separate explicit consent.\n"
+)
+
+
+def provider_plan_from_text(stdout_text, stderr_text, expected_target):
+    """Read one current Core plan only alongside its exact human consent refusal."""
+    if stderr_text != _PROVIDER_PLAN_REFUSAL:
+        raise ValueError("stderr is not Core's exact provider-consent refusal")
+    if stdout_text.count(_PROVIDER_PLAN_HEADER) != 1:
+        raise ValueError("stdout does not contain one framed provider-impact plan")
+    _, framed = stdout_text.split(_PROVIDER_PLAN_HEADER, 1)
+    if not framed.startswith("{"):
+        raise ValueError("provider-impact frame has no JSON object")
+    def reject_duplicate_keys(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError(f"duplicate provider-plan field: {key}")
+            value[key] = item
+        return value
+
+    decoder = json.JSONDecoder(object_pairs_hook=reject_duplicate_keys)
+    plan, end = decoder.raw_decode(framed)
+    if framed[end:].strip():
+        raise ValueError("provider-impact frame contains trailing output")
+    if not isinstance(plan, dict):
+        raise ValueError("provider-impact frame is not an object")
+    if plan.get("version") != "baseharbor.provider-impact/v1":
+        raise ValueError("unsupported human provider-impact contract")
+    if plan.get("target") != expected_target:
+        raise ValueError("provider-impact target is not the selected fixture target")
+    if not re.fullmatch(r"[0-9a-f]{64}", plan.get("revision", "")):
+        raise ValueError("provider-impact plan has no current revision")
+    if not isinstance(plan.get("attention"), str) or not plan["attention"].strip():
+        raise ValueError("provider-impact frame is missing its attention marker")
+    if not isinstance(plan.get("impacts"), list) or not plan["impacts"]:
+        raise ValueError("provider-impact frame is missing its impact list")
+    return consent_for_plan(plan)
+
+
 def candidate_confirmation(value):
     """Return only the exact source digest from the documented candidate refusal."""
     error = value.get("error", {})
     prefix = "candidate submission requires an explicit operator/automation consent (--confirm-candidate)"
     message = error.get("message", "")
     direct_message = prefix + "; refusing to record deployment state"
-    # `baha up` reports the same fail-closed candidate refusal through two
+    # `baha app up` reports the same fail-closed candidate refusal through two
     # nested pre-mutation boundaries. Accept that exact wrapper as well as the
     # direct `app apply` form; do not accept arbitrary messages that merely
     # contain the candidate-consent phrase.
@@ -54,72 +105,26 @@ def candidate_confirmation(value):
     return match.group(1)
 
 
-# The candidate-source consent refusal that carries the digest is always
-# emitted through the two nested pre-mutation boundaries of `baha up`
-# ("record deployment before mutation: <direct>: <direct>"). The digest
-# sentence never floats freely in unrelated stderr: it is preceded by that
-# wrapped marker and indented under a `Next:` label. Requiring BOTH keeps an
-# unrelated failure that merely mentions `--confirm-candidate` from ever being
-# retried with a fabricated digest (the w136 defect: an unanchored digest
-# search applied to ANY non-JSON failure).
-_CANDIDATE_CONSENT_MARKER = (
+_PLAIN_CANDIDATE_MARKER = (
     "record deployment before mutation: candidate submission requires an "
     "explicit operator/automation consent (--confirm-candidate); refusing to "
     "record deployment state"
 )
-# One canonical `Next:`-wrapped digest sentence, at its real indentation:
-# "  Re-run with --confirm-candidate <64hex> to acknowledge this exact submission."
-_DIGEST_SENTENCE = (
+_PLAIN_CANDIDATE_DIGEST = re.compile(
     r"^\s+Re-run with --confirm-candidate ([0-9a-f]{64}) "
-    r"to acknowledge this exact submission\.\s*$"
+    r"to acknowledge this exact submission\.\s*$",
+    re.MULTILINE,
 )
 
 
-def require_candidate_consent_marker(stderr_text):
-    """Fail closed unless the REAL candidate-source consent marker is present.
-
-    The digest sentence is only meaningful when preceded by the exact nested
-    `record deployment before mutation: ...` marker. Any other stderr that
-    merely contains a `--confirm-candidate`-like line is NOT a candidate
-    consent refusal and must not trigger a retry.
-    """
-    if _CANDIDATE_CONSENT_MARKER not in stderr_text:
+def candidate_confirmation_from_text(stderr_text):
+    """Extract the digest only from Core's exact plain-text consent refusal."""
+    if _PLAIN_CANDIDATE_MARKER not in stderr_text:
         raise ValueError("plain-text stream does not carry the candidate-consent marker")
-
-
-def candidate_digest_from_text(stderr_text):
-    """Extract the exact --confirm-candidate digest from the REAL plain-text
-    `baha up` refusal.
-
-    The hosted Demo CI light gate emits the nested candidate-source consent
-    refusal as PLAIN TEXT (not JSON): the digest refusal is wrapped behind two
-    pre-mutation boundaries ("record deployment before mutation: <direct>:
-    <direct>") and carries the exact source digest once in a `Next:` line of
-    the form (indented, as emitted under the `Next:` label)
-
-        Re-run with --confirm-candidate <64hex> to acknowledge this exact submission.
-
-    Two gates keep this fail-closed: the exact documented candidate-consent
-    marker must be present first (require_candidate_consent_marker), and the
-    digest sentence must be anchored to its `Next:` indentation (the regex is
-    anchored with ^...$ and requires leading whitespace, so a prefix/suffix
-    near-miss or an unindented stray line does not match). Any other line is
-    rejected so fail-closed enforcement is never bypassed. This is the shape
-    the JSON-v1 ``candidate_confirmation`` branch never sees (it requires
-    valid JSON).
-    """
-    require_candidate_consent_marker(stderr_text)
-    matches = re.findall(_DIGEST_SENTENCE, stderr_text, re.MULTILINE)
-    if not matches:
+    matches = _PLAIN_CANDIDATE_DIGEST.findall(stderr_text)
+    if not matches or any(digest != matches[0] for digest in matches[1:]):
         raise ValueError("plain-text refusal does not carry one exact source digest")
-    digest = matches[0]
-    # Repeated prompts (the digest is carried through BOTH nested boundaries)
-    # must all carry the SAME digest. A differing digest at any boundary is a
-    # different source and must fail closed, never fabricate a merge.
-    for got in matches[1:]:
-        if got != digest:
-            raise ValueError("candidate consent carries differing digests across boundaries")
-    return digest
+    return matches[0]
 
 
 def candidate_already_immutable(value):
@@ -150,6 +155,16 @@ def candidate_already_immutable(value):
             "to record a new candidate"
         )
     )
+
+
+def candidate_already_immutable_from_text(stderr_text):
+    """Accept only Core's exact human-rendered immutable-candidate no-op."""
+    message = (
+        "candidate is already persisted with consent and is immutable; "
+        "a second identical submission is refused, apply a changed source "
+        "to record a new candidate"
+    )
+    return stderr_text.strip() == "Error\n  " + message
 
 
 def set_candidate_confirmation(args, digest):
@@ -226,6 +241,24 @@ def installation_remainder(previous, result):
     return next_plan
 
 
+def execute_confirmed(args, env, root):
+    if env.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1" and args[1:4] != ["platform", "local", "up"]:
+        # A consent plan can outlast the session that produced it. Check the
+        # same managed principal before the next, separately verified action.
+        owner_env = dict(env)
+        owner_env.pop("BASEHARBOR_PROVIDER_CHANGE_CONSENT", None)
+        owner = root / "tests/policy/reference-managed-owner.py"
+        try:
+            session = subprocess.run(
+                [sys.executable, str(owner)], env=owner_env, capture_output=True, timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(args, 78, b"", b"Managed Demo operator renewal timed out before consent.\n")
+        if session.returncode:
+            return subprocess.CompletedProcess(args, 78, b"", b"Managed Demo operator verification failed before consent.\n")
+    return subprocess.run(args, env=env, capture_output=True, timeout=900)
+
+
 def main():
     fixture = Path(os.environ["BASEHARBOR_DEMO_FIXTURE"]).resolve(strict=True)
     root = Path(os.environ["DEMO_ROOT"]).resolve(strict=True)
@@ -237,7 +270,13 @@ def main():
     args = sys.argv[1:]
     if not args or Path(args[0]).resolve() != Path(os.environ["BAHA"]).resolve():
         raise ValueError("only selected Core binary may acknowledge fixture plans")
-    if "--json" not in args:
+    # The human renderer summarizes the plan. JSON carries the exact typed
+    # challenge needed for a positive fixture to acknowledge its consequences.
+    app_up = args[1:3] == ["app", "up"]
+    if app_up:
+        if "--json" not in args and "-o" not in args:
+            args.extend(["-o", "json"])
+    elif "--json" not in args:
         args.append("--json")
     env = dict(os.environ)
     env.pop("BASEHARBOR_PROVIDER_CHANGE_CONSENT", None)
@@ -247,32 +286,45 @@ def main():
     for _ in range(64):
         if not result.returncode:
             break
-        digest = ""
-        plain_digest = ""
-        parsed = None
         try:
-            parsed = json.loads(result.stderr)
+            value = json.loads(result.stderr)
         except (ValueError, TypeError, AttributeError):
-            # The real hosted light-gate refusal is PLAIN TEXT, not JSON, so the
-            # JSON parse fails. Extract the exact digest from the plain-text
-            # `Next:` line instead of breaking (which previously left the digest
-            # unextracted and the gate failed at record-deployment).
+            # Core may emit the same candidate refusal as human-readable
+            # stderr instead of the JSON-v1 error envelope. Retry only when
+            # both the exact refusal marker and its exact digest hint exist.
             try:
-                plain_digest = candidate_digest_from_text(result.stderr.decode("utf-8", "replace"))
+                digest = candidate_confirmation_from_text(
+                    result.stderr.decode("utf-8", "replace")
+                )
             except (ValueError, TypeError, AttributeError):
-                plain_digest = ""
+                stderr_text = result.stderr.decode("utf-8", "replace")
+                if candidate_already_immutable_from_text(stderr_text):
+                    print("isolated-demo-fixture: re-apply over already-ready candidate is a no-op; prior consent preserved", file=sys.stderr)
+                    return 0
+                try:
+                    consent = provider_plan_from_text(
+                        result.stdout.decode("utf-8", "replace"), stderr_text,
+                        os.environ["BASEHARBOR_TARGET"],
+                    )
+                except (ValueError, TypeError, AttributeError):
+                    break
+                env["BASEHARBOR_PROVIDER_CHANGE_CONSENT"] = json.dumps(consent)
+                print("isolated-demo-fixture: acknowledge the exact current provider-impact plan", file=sys.stderr)
+                result = execute_confirmed(args, env, root)
+                continue
+            args = set_candidate_confirmation(args, digest)
+            print("isolated-demo-fixture: acknowledge the exact current application source candidate", file=sys.stderr)
+            result = execute_confirmed(args, env, root)
+            continue
 
-        if plain_digest:
-            digest = plain_digest
-        elif parsed is not None:
-            try:
-                digest = candidate_confirmation(parsed)
-            except (ValueError, TypeError, AttributeError):
-                digest = ""
+        try:
+            digest = candidate_confirmation(value)
+        except (ValueError, TypeError, AttributeError):
+            digest = ""
         if digest:
             args = set_candidate_confirmation(args, digest)
             print("isolated-demo-fixture: acknowledge the exact current application source candidate", file=sys.stderr)
-        elif parsed is not None and candidate_already_immutable(parsed):
+        elif candidate_already_immutable(value):
             # No-op re-apply over an already-ready, already-consented deployment:
             # Core's immutability gate is not a consent refusal. The deployment is
             # already in the desired state, so the fixture returns success
@@ -281,11 +333,13 @@ def main():
             return 0
         else:
             try:
-                next_consent = current_consent(parsed)
+                next_consent = current_consent(value)
             except (ValueError, TypeError, AttributeError):
                 break
             if previous_plan is None:
-                previous_plan = parsed["error"]["details"]
+                previous_plan = value["error"]["details"]
+                if app_up and previous_plan.get("target") != os.environ["BASEHARBOR_TARGET"]:
+                    break
                 print("isolated-demo-fixture: explicit current-plan stages and separate owned-data consent", file=sys.stderr)
             else:
                 try:
@@ -295,8 +349,16 @@ def main():
                 print("isolated-demo-fixture: confirm explicit current installation remainder after verified progress", file=sys.stderr)
             consent = next_consent
             env["BASEHARBOR_PROVIDER_CHANGE_CONSENT"] = json.dumps(consent)
+            bundled = re.fullmatch(
+                r"Review the current concrete provider impact plan and explicitly acknowledge "
+                r"its required stages; data deletion requires separate explicit consent\. "
+                r"Candidate: --confirm-candidate ([0-9a-f]{64})",
+                value["error"].get("next", ""),
+            )
+            if bundled:
+                args = set_candidate_confirmation(args, bundled.group(1))
 
-        result = subprocess.run(args, env=env, capture_output=True, timeout=900)
+        result = execute_confirmed(args, env, root)
     sys.stdout.buffer.write(result.stdout)
     sys.stderr.buffer.write(result.stderr)
     return result.returncode

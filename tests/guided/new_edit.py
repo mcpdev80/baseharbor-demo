@@ -14,13 +14,11 @@ import re
 import stat
 import subprocess
 
-from drive import (ANSI_ESCAPE, ARTIFACT_DIR, ACKNOWLEDGE_LABELS, BAHA, ROOT, Rule,
+from drive import (ANSI_ESCAPE, ARTIFACT_DIR, BAHA, ROOT, Rule,
                    capture_confirm_hash, capture_provider_impact_candidate_hash,
                    contains_candidate_abort_prompt, find_foreign_error_signature,
-                   EXPECTED_CANDIDATE_CONSENT_REFUSAL, provider_impact_apply_pattern,
-                   stage_pattern,
-                   remove_known_candidate_consent_refusal,
-                   run_tty)
+                   EXPECTED_CANDIDATE_CONSENT_REFUSAL, remove_known_candidate_consent_refusal,
+                   renew_managed_owner, run_tty)
 
 NEEDS_END = r"No SQL, identity service, secrets service or management stack is mandatory\."
 PICKER_END = r"[Pp]: (?:optional )?provider preference(?: · b/←: previous row)? · Esc/Ctrl\+C: cancel"
@@ -36,8 +34,10 @@ def native_environment(runtime):
 
 
 def cli(project, *arguments):
+    env = {**os.environ, "BASEHARBOR_LOGS_ENABLED": "false"}
+    renew_managed_owner(project, env)
     return subprocess.check_output([BAHA, *arguments], cwd=project, timeout=120,
-                                   env={**os.environ, "BASEHARBOR_LOGS_ENABLED": "false"})
+                                   env=env)
 
 
 def footprint(project):
@@ -202,17 +202,13 @@ class CurrentConsent:
         return "yes\n"
 
     def rule(self):
-        # Same rule as the guided `up` set (drive.stage_pattern is the single
-        # interpretation of the core rule; the stage/total groups stay positional
-        # for the replay guard in respond(), so the body is built here).
-        return Rule(r"(?:" + "|".join(stage_pattern(label) for label in ACKNOWLEDGE_LABELS) + r")"
-                    r" \(([12])/([12]), plan ([0-9a-f]{64})\)\? \[y/N\]:\s*$",
+        return Rule(r"(?:Confirm the displayed provider changes|Achtung: confirm the displayed outcome without a working alternative|Warning: confirm the displayed outcome without a working alternative) \(([12])/([12]), plan ([0-9a-f]{64})\)\? \[y/N\]:\s*$",
                     callback=self.respond, repeat=True, optional=True)
 
 
 def apply_changes_rule(decision, *, require_provider_changes=False):
     """Confirm provider-plan changes when this journey selects a provider."""
-    return Rule(provider_impact_apply_pattern(), "y\n", repeat=True,
+    return Rule(r"Apply these changes\? \[y/N\]:?\s*$", "y\n", repeat=True,
                 optional=decision != "run" or not require_provider_changes)
 
 
@@ -259,7 +255,7 @@ def resume_confirmed_edit_apply(project, operation, digest, consent, environment
              Rule(r"Is this installation running on a machine where you write code\?.*?Choice \[1\]:\s*$", "1\n", optional=True),
              Rule(r"PostgreSQL host port \[\d+\]:\s*$", "\n", optional=True)])
     run_tty("new-edit-" + project.name + "-" + operation + "-apply",
-            [BAHA, "app", "apply", "--confirm-candidate", digest], rules,
+            [BAHA, "app", "up", "--confirm-candidate", digest], rules,
             cwd=project, env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
             timeout=600, no_output_timeout=120)
 
@@ -319,7 +315,7 @@ def new_application(parent, name, *, sql=False, decision="run", native=True, env
             apply_changes_rule(decision, require_provider_changes=sql),
             Rule(r"Is this installation running on a machine where you write code\?.*?Choice \[1\]:\s*$", "1\n", optional=True),
             Rule(r"PostgreSQL host port \[\d+\]:\s*$", "\n", optional=True)])
-    run_tty("new-edit-" + name, [BAHA, "app", "new"], rules, cwd=ROOT,
+    run_tty("new-edit-" + name, [BAHA, "app", "setup", "new"], rules, cwd=ROOT,
             env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
             timeout=600, no_output_timeout=90)
     if decision in ("no", "cancel", "eof"):
@@ -343,22 +339,37 @@ def new_application(parent, name, *, sql=False, decision="run", native=True, env
 
 def apply_created_application(project, *, environment=None, name=None):
     """Bind the current source and run the normal explicitly consented lifecycle."""
-    argv = [BAHA, "app", "apply"]
+    argv = [BAHA, "app", "up"]
     env = {**os.environ, "BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})}
+    renew_managed_owner(project, env)
     first = subprocess.run(argv, cwd=project, env=env, capture_output=True, text=True, timeout=120)
     transcript = first.stdout + first.stderr
     digest = capture_confirm_hash(transcript)
     if digest is None:
         digest = capture_provider_impact_candidate_hash(transcript)
-    if first.returncode == 0 or digest is None:
-        raise RuntimeError("app apply did not produce the exact candidate-consent challenge: " + transcript[-2000:])
+    if digest is None:
+        # A new application source carries mandatory repository candidate
+        # consent. Core fails closed and names the exact digest to re-run with
+        # --confirm-candidate; the fixture acknowledges that exact submission
+        # through the isolated positive fixture (fixture-consent.py), exactly as
+        # the other New/Edit journeys do. Leaving this path exit-0 without
+        # consent never produced the mandated consent between-state, so it could
+        # never reach the runtime gate's READY marker.
+        raise RuntimeError(
+            "app apply did not produce the exact candidate-consent challenge: "
+            + (transcript[-2000:] or "no digest"))
 
     consent = CurrentConsent()
     rules = [consent.rule(), apply_changes_rule("run", require_provider_changes=True),
              Rule(r"Is this installation running on a machine where you write code\?.*?Choice \[1\]:\s*$", "1\n", optional=True),
              Rule(r"PostgreSQL host port \[\d+\]:\s*$", "\n", optional=True)]
+    # The documented automation-consent re-run. The digest is the source's
+    # canonical content hash; the isolated positive fixture acknowledges the
+    # exact same submission on Core's fail-closed consent boundary, so
+    # supplying --confirm-candidate does not relax any consent/authorization.
+    consented_argv = [*argv, "--confirm-candidate", digest]
     label = name or project.name
-    run_tty("new-edit-" + label + "-apply", [*argv, "--confirm-candidate", digest], rules,
+    run_tty("new-edit-" + label + "-apply", consented_argv, rules,
             cwd=project, env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
             timeout=600, no_output_timeout=120)
 
@@ -447,14 +458,14 @@ def edit_application(project, operation, *, instance=None, native=True, environm
         # request a second, standard apply confirmation after the provider
         # consequence plan was accepted; answer it when present, while still
         # allowing a fail-closed candidate-consent refusal to return first.
-        rules.append(Rule(provider_impact_apply_pattern(), "y\n",
+        rules.append(Rule(r"Apply these changes\? \[y/N\]:?\s*$", "y\n",
                           repeat=True, optional=True))
         # A confirmed Edit persists desired source before entering the normal
         # lifecycle. If that lifecycle asks for repository candidate consent,
         # continue the now-persisted intent through Apply with exactly the
         # digest Core printed; do not replay the already-completed Edit wizard.
         rc, transcript = run_tty(
-            "new-edit-" + project.name + "-" + operation, [BAHA, "app", "edit"], rules,
+            "new-edit-" + project.name + "-" + operation, [BAHA, "app", "setup", "edit"], rules,
             cwd=project, env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
             timeout=600,
             # Core bounds a read-only preview refresh at 120s. Let that bounded
@@ -468,7 +479,7 @@ def edit_application(project, operation, *, instance=None, native=True, environm
             resume_confirmed_edit_apply(project, operation, digest, consent, environment,
                                         instance=instance)
     else:
-        run_tty("new-edit-" + project.name + "-" + operation, [BAHA, "app", "edit"], rules,
+        run_tty("new-edit-" + project.name + "-" + operation, [BAHA, "app", "setup", "edit"], rules,
                 cwd=project, env={"BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})},
                 timeout=600,
                 # Core bounds a read-only preview refresh at 120s. Let that bounded

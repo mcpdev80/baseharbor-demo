@@ -62,6 +62,21 @@ fail() {
   return 1
 }
 
+reference_managed_owner() {
+  if [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1" ]; then
+    timeout --kill-after=5s 540s python3 "$DEMO_ROOT/tests/policy/reference-managed-owner.py" "$@"
+  fi
+}
+
+assert_local_core_ready() {
+  local report="$1"
+  if ! "$BAHA" platform local doctor --json </dev/null >"$report" ||
+     ! jq -e '.ready == true' "$report" >/dev/null; then
+    cat "$report" >&2
+    return 1
+  fi
+}
+
 clean_generated_state() {
   rm -rf "$DEMO_ROOT/.baseharbor" "$DEMO_ROOT/baseharbor.yaml" "$DEMO_ROOT/baseharbor.repository.yaml" "$DEMO_ROOT/envs/dev/baseharbor.yaml" "$DEMO_ROOT/envs/test/baseharbor.yaml" "$DEMO_ROOT/envs/prod/baseharbor.yaml"
 }

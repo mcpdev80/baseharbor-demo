@@ -3,43 +3,155 @@ name: Demo · PR config matrix
 on:
   pull_request:
     branches: [develop]
-    paths:
-      - .github/workflows/pr-config-matrix.yml
-      - baseharbor-core.ref
-      - compose.yaml
-      - scripts/acceptance.sh
-      - scripts/failure-runtime-diagnostics.sh
-      - scripts/install-baseharbor.sh
-      - tests/config-matrix/**
-      - tests/connectivity/run.sh
-      - tests/full-destroy/run.sh
-      - tests/policy/operator-test-certificate.sh
-      - tests/reconciliation/run.sh
-      - tests/fixture-consent.py
-      - tests/lib.sh
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
 
 jobs:
   config-matrix:
-    name: Demo acceptance · changed-path gates
+    name: Demo PR Selected Checks
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       BASEHARBOR_TEST_RUNTIME: docker
       DEMO_ATOMIC_GATE: '1'
       GOFLAGS: -tags=baseharbor_ci_operator_testonly
-      ARTIFACT_DIR: ${{ runner.temp }}/demo-config-matrix-artifacts
-      BASEHARBOR_INSTALL_DIR: ${{ runner.temp }}/demo-config-matrix-bin
-      BASEHARBOR_SOURCE_DIR: ${{ runner.temp }}/demo-config-matrix-core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Select existing checks from the complete candidate diff
+        id: scope
+        shell: bash
+        env:
+          DEMO_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DEMO_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$DEMO_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$DEMO_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$DEMO_HEAD_SHA"
+          base="$(git merge-base "$DEMO_BASE_SHA" "$DEMO_HEAD_SHA")"
+          changed="$(mktemp)"
+          trap 'rm -- "$changed"' EXIT
+          git diff --name-only --no-renames -z "$base" "$DEMO_HEAD_SHA" > "$changed"
+          declare -A selected=() static=() release_native=()
+          guided=false
+          mcp=false
+          owned_runtime_tests=false
+          unresolved=()
+          only_team_registry_changed() {
+            local path="$1" filter="$2" previous current
+            previous=$(git show "$base:$path" | jq -cS "$filter") || return 1
+            current=$(jq -cS "$filter" "$path") || return 1
+            [[ "$previous" == "$current" ]]
+          }
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              .github/workflows/pr-config-matrix.yml|baseharbor-core.ref|compose.yaml|scripts/install-baseharbor.sh|tests/lib.sh|tests/config-matrix/*) selected[config-matrix]=1 ;;
+              scripts/acceptance.sh) selected[config-matrix]=1; selected[full-destroy]=1; selected[team-authority]=1; owned_runtime_tests=true ;;
+              scripts/failure-runtime-diagnostics.sh) selected[config-matrix]=1; owned_runtime_tests=true ;;
+              scripts/test_owned_runtime_diagnostics.py) owned_runtime_tests=true ;;
+              tests/connectivity/run.sh) selected[connectivity]=1 ;;
+              tests/full-destroy/run.sh) selected[full-destroy]=1 ;;
+              tests/mcp/*) mcp=true ;;
+              tests/agent/run.sh) static[agent]=1 ;;
+              tests/init/run.sh) static[init]=1 ;;
+              tests/shell-ux/run.sh) static[shell-ux]=1 ;;
+              tests/static-adopt-fixture.py) static[init]=1; static[shell-ux]=1 ;;
+              tests/atomic-bootstrap.sh|tests/core-bootstrap.sh) release_native[guided]=1; release_native[lifecycle]=1 ;;
+              tests/backup-restore/run.sh|tests/recovery-continuity.py|tests/debug-restore-route/run.sh|tests/debug-restore-demo-route/run.sh) release_native[backup-restore]=1 ;;
+              tests/data-capabilities/*) release_native[data-capabilities]=1 ;;
+              tests/failure/run.sh) release_native[failure]=1 ;;
+              tests/identity/run.sh|tests/debug-keycloak-runtime/run.sh) release_native[identity]=1 ;;
+              tests/lifecycle/run.sh) release_native[lifecycle]=1 ;;
+              tests/security/run.sh) release_native[security]=1 ;;
+              tests/debug-cleanup-provenance-order/run.sh) selected[full-destroy]=1 ;;
+              tests/debug-reconciliation-runtime/run.sh) selected[reconciliation]=1 ;;
+              tests/policy/reference-managed-owner.py) release_native[guided]=1; release_native[lifecycle]=1 ;;
+              tests/policy/operator-test-certificate.sh|tests/policy/run.sh|tests/policy/README.md|tests/policy/seed-operator-auth.py) selected[policy]=1 ;;
+              tests/reconciliation/run.sh) selected[reconciliation]=1 ;;
+              tests/team-authority/*) selected[team-authority]=1 ;;
+              tests/gates.json)
+                only_team_registry_changed "$path" 'map(select(.name != "team-authority"))' || unresolved+=("$path")
+                selected[team-authority]=1 ;;
+              tests/gate-resources.json)
+                only_team_registry_changed "$path" 'del(."team-authority")' || unresolved+=("$path")
+                selected[team-authority]=1 ;;
+              tests/pre-release-suites.json)
+                only_team_registry_changed "$path" 'del(.team)' || unresolved+=("$path")
+                selected[team-authority]=1 ;;
+              tests/guided/drive.py|tests/guided/test_consent_capture.py|tests/test_fixture_consent.py) guided=true ;;
+              tests/fixture-consent.py|tests/guided/*) guided=true; selected[config-matrix]=1 ;;
+              README.md|docs/*.md) ;;
+              *) unresolved+=("$path") ;;
+            esac
+          done < "$changed"
+          if (( ${#unresolved[@]} )); then
+            printf 'This change needs an explicit existing Demo check binding: %q\n' "${unresolved[@]}" >&2
+            exit 1
+          fi
+          gates=()
+          for gate in config-matrix policy connectivity reconciliation full-destroy team-authority; do
+            if [[ "${selected[$gate]:-0}" == 1 ]]; then
+              gates+=("$gate")
+            fi
+          done
+          static_gates=()
+          for gate in agent init shell-ux; do
+            if [[ "${static[$gate]:-0}" == 1 ]]; then
+              static_gates+=("$gate")
+            fi
+          done
+          release_gates=()
+          for gate in backup-restore data-capabilities failure guided identity lifecycle security; do
+            if [[ "${release_native[$gate]:-0}" == 1 ]]; then
+              release_gates+=("$gate")
+            fi
+          done
+          printf 'guided=%s\nmcp=%s\nowned_runtime_tests=%s\ngates=%s\nstatic_gates=%s\nrelease_gates=%s\n' \
+            "$guided" "$mcp" "$owned_runtime_tests" "${gates[*]}" "${static_gates[*]}" "${release_gates[*]}" >> "$GITHUB_OUTPUT"
+          if [[ "$guided" == false && "$mcp" == false && "$owned_runtime_tests" == false &&
+                ${#gates[@]} == 0 && ${#static_gates[@]} == 0 && ${#release_gates[@]} == 0 ]]; then
+            echo "No affected Demo check for this exact documentation-only diff."
+          fi
+      - name: Run existing guided consent regressions at the exact Demo PR head
+        if: steps.scope.outputs.guided == 'true'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Eq '^[0-9a-f]{40}$' baseharbor-core.ref
+          python3 -m unittest discover -s tests -p test_fixture_consent.py -v
+          python3 -m unittest discover -s tests/guided -p 'test_*.py' -v
+          python3 -m py_compile tests/guided/drive.py
+          for script in tests/guided/run.sh scripts/acceptance.sh tests/lib.sh; do
+            bash -n "$script"
+          done
+      - name: Run owned runtime diagnostic cleanup regressions at the exact Demo PR head
+        if: steps.scope.outputs.owned_runtime_tests == 'true'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        shell: bash
+        run: python3 -m unittest discover -s scripts -p test_owned_runtime_diagnostics.py -v
+      - name: Validate changed acceptance scripts
+        shell: bash
+        env:
+          DEMO_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="$(git merge-base "$DEMO_BASE_SHA" HEAD)"
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              *.sh) bash -n -- "$path" ;;
+              *.py) python3 -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(), filename=sys.argv[1])' "$path" ;;
+            esac
+          done < <(git diff --name-only --diff-filter=ACMRT -z "$base" HEAD)
       - name: Validate pinned Core revision
+        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true' || steps.scope.outputs.static_gates != '' || steps.scope.outputs.release_gates != ''
         id: core
         shell: bash
         run: |
@@ -48,43 +160,133 @@ jobs:
           [[ "$candidate" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$candidate" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true' || steps.scope.outputs.static_gates != '' || steps.scope.outputs.release_gates != ''
         with:
           repository: mcpdev80/baseharbor
           ref: ${{ steps.core.outputs.sha }}
           path: .core-runtime-tools
           persist-credentials: false
+      - name: Prepare pinned Core rootless runtime
+        if: steps.scope.outputs.gates != ''
+        shell: bash
+        run: bash .core-runtime-tools/scripts/ci-core-rootless-runtime.sh
       - uses: actions/setup-go@v7
+        if: steps.scope.outputs.gates != '' || steps.scope.outputs.mcp == 'true' || steps.scope.outputs.static_gates != ''
         with:
           go-version-file: .core-runtime-tools/go.mod
           cache: false
-      - name: Run changed acceptance gates at the exact Demo PR head
+      - name: Install pinned Core ORAS prerequisite
+        if: steps.scope.outputs.gates != ''
+        shell: bash
+        run: bash .core-runtime-tools/scripts/ci-install-oras.sh
+      - name: Prepare the pinned candidate for runtime gates
+        if: steps.scope.outputs.gates != ''
         shell: bash
         env:
-          DEMO_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          DEMO_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASEHARBOR_SOURCE_REF: ${{ steps.core.outputs.sha }}
+          BASEHARBOR_SOURCE_DIR: ${{ runner.temp }}/demo-config-matrix-core
+          BASEHARBOR_INSTALL_DIR: ${{ runner.temp }}/demo-config-matrix-candidate
+          BASEHARBOR_RUNTIME_IMAGE: localhost/baseharbor-runtime:demo-pr-candidate
         run: |
           set -euo pipefail
-          changed_paths="$(git diff --name-only "${DEMO_BASE_SHA}...${DEMO_HEAD_SHA}")"
-          declare -A selected=()
-          matched=0
-          while IFS= read -r path; do
-            [ -n "$path" ] || continue
-            case "$path" in
-              tests/config-matrix/*) selected[config-matrix]=1; matched=1 ;;
-              tests/connectivity/run.sh) selected[connectivity]=1; matched=1 ;;
-              tests/full-destroy/run.sh) selected[full-destroy]=1; matched=1 ;;
-              tests/policy/operator-test-certificate.sh) selected[policy]=1; matched=1 ;;
-              tests/reconciliation/run.sh) selected[reconciliation]=1; matched=1 ;;
-            esac
-          done <<< "$changed_paths"
-          if [ "$matched" -eq 0 ]; then
-            selected[config-matrix]=1
+          test "$(git -C .core-runtime-tools rev-parse HEAD)" = "$BASEHARBOR_SOURCE_REF"
+          bash scripts/install-baseharbor.sh
+          test "$(git -C "$BASEHARBOR_SOURCE_DIR" rev-parse HEAD)" = "$BASEHARBOR_SOURCE_REF"
+          bash .core-runtime-tools/scripts/ci-local-oci-registry.sh publish \
+            "$BASEHARBOR_RUNTIME_IMAGE" localhost:5000/baseharbor-runtime:demo-pr
+          printf 'BASEHARBOR_PREBUILT_BINARY=%s/baha\n' "$BASEHARBOR_INSTALL_DIR" >> "$GITHUB_ENV"
+          printf 'BASEHARBOR_SOURCE_REF=%s\n' "$BASEHARBOR_SOURCE_REF" >> "$GITHUB_ENV"
+      - name: Run the static MCP contract against pinned Core
+        if: steps.scope.outputs.mcp == 'true'
+        shell: bash
+        env:
+          BASEHARBOR_TEST_RUNTIME: static
+          GATE: mcp
+          ARTIFACT_DIR: ${{ runner.temp }}/demo-mcp-artifacts
+          BAHA: ${{ runner.temp }}/demo-mcp-baha
+          CORE_SHA: ${{ steps.core.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C .core-runtime-tools rev-parse HEAD)" = "$CORE_SHA"
+          if [[ -n "${BASEHARBOR_PREBUILT_BINARY:-}" ]]; then
+            export BAHA="$BASEHARBOR_PREBUILT_BINARY"
+          else
+            (cd .core-runtime-tools && go build -trimpath -o "$BAHA" ./cmd/baha)
           fi
-          gates=()
-          for gate in config-matrix connectivity full-destroy policy reconciliation; do
-            if [ "${selected[$gate]:-0}" = "1" ]; then
-              gates+=("$gate")
-            fi
+          export DEMO_ROOT="$GITHUB_WORKSPACE"
+          bash tests/mcp/run.sh
+      - name: Run selected static Demo gates against pinned Core
+        if: steps.scope.outputs.static_gates != ''
+        shell: bash
+        env:
+          STATIC_GATES: ${{ steps.scope.outputs.static_gates }}
+          CORE_SHA: ${{ steps.core.outputs.sha }}
+          BASEHARBOR_TEST_RUNTIME: static
+        run: |
+          set -euo pipefail
+          test "$(git -C .core-runtime-tools rev-parse HEAD)" = "$CORE_SHA"
+          export DEMO_ROOT="$GITHUB_WORKSPACE"
+          fixture_baha="${BASEHARBOR_PREBUILT_BINARY:-$RUNNER_TEMP/demo-static-fixture-baha}"
+          if [[ -z "${BASEHARBOR_PREBUILT_BINARY:-}" ]]; then
+            (cd .core-runtime-tools && go build -trimpath -o "$fixture_baha" ./cmd/baha)
+          fi
+          stock_baha="$RUNNER_TEMP/demo-static-stock-baha"
+          (cd .core-runtime-tools && GOFLAGS='' go build -trimpath -o "$stock_baha" ./cmd/baha)
+          read -r -a gates <<< "$STATIC_GATES"
+          for gate in "${gates[@]}"; do
+            case "$gate" in
+              agent) baha="$stock_baha" ;;
+              init|shell-ux) baha="$fixture_baha" ;;
+              *) exit 2 ;;
+            esac
+            fixture="$(mktemp -d "$RUNNER_TEMP/demo-static-$gate.XXXXXX")"
+            ARTIFACT_DIR="$fixture/artifacts" TMPDIR="$fixture" XDG_CONFIG_HOME="$fixture/config" \
+              XDG_DATA_HOME="$fixture/data" BASEHARBOR_STATE_DIR="$fixture/state" \
+              GATE="$gate" BASEHARBOR_DEMO_OPERATOR_GATE="$gate" BAHA="$baha" BAHA_INSPECT="$stock_baha" \
+              bash "tests/$gate/run.sh"
           done
+      - name: Verify native handoff to the v0.4.28 release gates
+        if: steps.scope.outputs.release_gates != ''
+        shell: bash
+        env:
+          RELEASE_GATES: ${{ steps.scope.outputs.release_gates }}
+          CORE_SHA: ${{ steps.core.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C .core-runtime-tools rev-parse HEAD)" = "$CORE_SHA"
+          python3 - .core-runtime-tools "$RELEASE_GATES" <<'PY'
+          import json, pathlib, runpy, sys
+
+          core = pathlib.Path(sys.argv[1])
+          planner = runpy.run_path(str(core / "scripts/pre-release-check-plan.py"))
+          inventory = json.loads((core / "scripts/release-requirements.json").read_text())
+          available = planner["available_gates"](inventory, "v0.4.28")
+          required = {f"atomic/{runtime}/{name}" for name in sys.argv[2].split() for runtime in ("docker", "podman")}
+          if missing := sorted(required - available):
+              raise SystemExit("Required release gates are absent from pinned Core: " + ", ".join(missing))
+          print("Native checks still required during release qualification: " + ", ".join(sorted(required)))
+          PY
+      - name: Run existing selected acceptance gates at the exact Demo PR head
+        if: steps.scope.outputs.gates != ''
+        shell: bash
+        env:
+          DEMO_GATES: ${{ steps.scope.outputs.gates }}
+          ARTIFACT_DIR: ${{ runner.temp }}/demo-config-matrix-artifacts
+          BASEHARBOR_INSTALL_DIR: ${{ runner.temp }}/demo-config-matrix-bin
+        run: |
+          set -euo pipefail
+          read -r -a gates <<< "$DEMO_GATES"
           printf 'Selected Demo acceptance gates: %s\n' "${gates[*]}"
-          bash scripts/acceptance.sh "${gates[@]}"
+          for gate in "${gates[@]}"; do
+            gate_artifacts="$ARTIFACT_DIR/$gate"
+            mkdir -p "$gate_artifacts"
+            printf '\nRunning demo-%s in its own acceptance fixture. Artifacts: %s\n' "$gate" "$gate_artifacts"
+            ARTIFACT_DIR="$gate_artifacts" \
+              GATE="$gate" BASEHARBOR_DEMO_OPERATOR_GATE="$gate" \
+              BASEHARBOR_TARGET="atomic-$BASEHARBOR_TEST_RUNTIME-$gate" \
+              bash scripts/acceptance.sh "$gate"
+          done
+      - name: Clean up the candidate OCI registry
+        if: always() && steps.scope.outputs.gates != ''
+        shell: bash
+        run: bash .core-runtime-tools/scripts/ci-local-oci-registry.sh cleanup

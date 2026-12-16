@@ -30,23 +30,24 @@ chmod 600 "$ARTIFACT_DIR/backup.pass"
 # observes a fresh Target. Atomic gates already receive that isolated setup
 # from atomic-bootstrap.sh and retain their existing path.
 if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
-  ( cd "$DEMO_ROOT" && run_consented "$BAHA" destroy --all --yes )
+  ( cd "$DEMO_ROOT" && run_consented "$BAHA" platform destroy --yes )
   test ! -e "$XDG_CONFIG_HOME/baseharbor"
   test ! -e "$XDG_DATA_HOME/baseharbor"
   rm -rf "$XDG_DATA_HOME/baseharbor-recovery"
   clean_generated_state
-  "$BAHA" target create "$BASEHARBOR_TARGET" \
-    --provider "$BASEHARBOR_TEST_RUNTIME" \
+  "$BAHA" target new "$BASEHARBOR_TARGET" \
+    --runtime-provider "$BASEHARBOR_TEST_RUNTIME" \
     --access "local-$BASEHARBOR_TEST_RUNTIME" \
     --reference local \
     --scope default \
     --default >/dev/null
   bash "$DEMO_ROOT/tests/core-bootstrap.sh"
+  reference_managed_owner --fresh
 fi
 
 # Retire a previous app manifest only when its canonical owner exists.
 if [ -s "$DEMO_ROOT/baseharbor.yaml" ]; then
-  ( cd "$DEMO_ROOT" && run_consented "$BAHA" app destroy --yes )
+  ( cd "$DEMO_ROOT" && run_consented "$BAHA" app setup destroy --yes )
 fi
 # Preserve the system-owned source identity and retained deployment owner.
 # Editing selected capabilities must not manufacture another application ID.
@@ -54,7 +55,7 @@ rm -f "$DEMO_ROOT/baseharbor.yaml" "$DEMO_ROOT/baseharbor.repository.yaml"
 
 (
   cd "$DEMO_ROOT"
-  "$BAHA" app init demo \
+  "$BAHA" app setup init demo \
     --environment dev \
     --sql \
     --cache \
@@ -99,14 +100,14 @@ logs:
     - application
 EOF
 
-  "$BAHA" app init --tls local --yes
+  "$BAHA" app setup init --tls local --yes
 
   # Shared Core services can predate this recovery fixture. Record the exact
   # running target-owned Keycloak set before apply, then reject additions.
   python3 "$DEMO_ROOT/tests/native-default-topology.py" \
     --snapshot-keycloak-baseline \
     --output "$ARTIFACT_DIR/recovery-keycloak-baseline.json"
-  run_consented "$BAHA" --verbose up --yes 2>&1 \
+  run_consented "$BAHA" --verbose app up --yes 2>&1 \
     | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/recovery-apply.txt"
 )
 
@@ -115,7 +116,8 @@ python3 "$DEMO_ROOT/tests/native-default-topology.py" --profile recovery \
   --compare-keycloak-baseline "$ARTIFACT_DIR/recovery-keycloak-baseline.json" \
   --wait-required-providers-seconds 30 \
   --output "$ARTIFACT_DIR/native-topology-before.json"
-( cd "$DEMO_ROOT" && run_consented "$BAHA" up --yes )
+( cd "$DEMO_ROOT" && run_consented "$BAHA" app up --yes )
+reference_managed_owner
 python3 "$DEMO_ROOT/tests/native-default-topology.py" --profile recovery \
   --compare-keycloak-baseline "$ARTIFACT_DIR/recovery-keycloak-baseline.json" \
   --wait-required-providers-seconds 30 \
@@ -142,7 +144,7 @@ python3 "$DEMO_ROOT/tests/recovery-continuity.py" capture --private-state "$BASE
 
 (
   cd "$DEMO_ROOT"
-  "$BAHA" app backup \
+  "$BAHA" app data backup \
     --include-state observability.logs \
     --password-file "$ARTIFACT_DIR/backup.pass" \
     --output "$ARTIFACT_DIR/demo.bhbackup"
@@ -170,7 +172,7 @@ python3 "$DEMO_ROOT/tests/recovery-continuity.py" capture --private-state "$BASE
     # Separate explicit owned-data consent is supplied only for the actual
     # full-reset plan. Simulate loss of the one canonical fixture owner after
     # native reset; never recursively remove a source or foreign directory.
-    run_consented "$BAHA" app destroy --yes --full-reset
+    run_consented "$BAHA" app setup destroy --yes
     python3 - <<'PY'
 import json, os, pathlib, re
 root = pathlib.Path(os.environ['DEMO_ROOT']).resolve(strict=True)
@@ -190,11 +192,20 @@ print('Fresh-owner fixture: native full reset completed; only exact original can
 PY
   fi
 
+  if [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1" ]; then
+    reference_managed_owner
+  elif [ -n "${CI:-}" ]; then
+    # Restore verifies Doctor before it reports a healthy recovered application.
+    source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
+    trap operator_test_idp_cleanup EXIT
+    operator_test_idp_setup dev
+  fi
   # In retained-owner mode, keep the registered deployment identity in place.
   # Restore performs its own scoped reset under the separate restore consent.
-  run_consented "$BAHA" app restore "$ARTIFACT_DIR/demo.bhbackup" \
+  run_consented "$BAHA" app data restore "$ARTIFACT_DIR/demo.bhbackup" \
     --password-file "$ARTIFACT_DIR/backup.pass" \
     > "$ARTIFACT_DIR/restore.txt"
+  reference_managed_owner
 
   python3 "$DEMO_ROOT/tests/native-default-topology.py" --profile recovery \
     --compare-keycloak-baseline "$ARTIFACT_DIR/recovery-keycloak-baseline.json" \
@@ -205,11 +216,13 @@ PY
   loki_dir="$XDG_DATA_HOME/baseharbor/targets/$BASEHARBOR_TARGET/providers/loki/shared"
   loki_port="$(awk -F= '$1=="BASEHARBOR_LOKI_PORT" { print $2 }' "$loki_dir/runtime.env")"
   test -n "$loki_port"
+  loki_tls="$loki_dir/service-access/runtime"
   curl -fsS \
+    --cacert "$loki_tls/ca.pem" \
+    --cert "$loki_tls/client-cert.pem" \
+    --key "$loki_tls/client-key.pem" \
     --resolve "localhost:$loki_port:127.0.0.1" \
-    --cacert "$loki_dir/service-access/pki/ca.pem" \
-    --cert "$loki_dir/service-access/pki/client-cert.pem" \
-    --key "$loki_dir/service-access/pki/client-key.pem" \
+    --header 'Host: localhost' \
     --get "https://localhost:$loki_port/loki/api/v1/query_range" \
     --data-urlencode 'query={baseharbor_application="demo",baseharbor_environment="dev"} |= "recovery-marker-v0417"' \
     --data-urlencode 'limit=10' \
@@ -232,7 +245,7 @@ for attempt in 1 2 3 4 5 6; do
   if [ "$attempt" = "1" ]; then
     cp "$XDG_DATA_HOME/baseharbor/targets/$BASEHARBOR_TARGET/developer-access/dev/gateway/routes.json" "$ARTIFACT_DIR/post-restore-routes.json" 2>/dev/null || true
     "$CONTAINER_CLI" ps -a --format '{{.ID}} {{.Names}} {{.Status}}' > "$ARTIFACT_DIR/post-restore-runtime-ps.txt" 2>&1 || true
-    (cd "$DEMO_ROOT" && "$BAHA" status --verbose) > "$ARTIFACT_DIR/post-restore-status.txt" 2>&1 || true
+    (cd "$DEMO_ROOT" && "$BAHA" app status --verbose) > "$ARTIFACT_DIR/post-restore-status.txt" 2>&1 || true
     (cd "$DEMO_ROOT" && "$BAHA" app doctor) > "$ARTIFACT_DIR/post-restore-doctor-debug.txt" 2>&1 || true
   fi
   sleep 2

@@ -11,7 +11,7 @@ management_ui="$(jq -r --arg gate "$gate" '.[$gate].management_ui // "none"' "$r
 
 clean_generated_state
 rm -rf "$XDG_CONFIG_HOME/baseharbor" "$XDG_DATA_HOME/baseharbor" "$XDG_DATA_HOME/baseharbor-recovery"
-"$BAHA" target create "$BASEHARBOR_TARGET"   --provider "$BASEHARBOR_TEST_RUNTIME"   --access "local-$BASEHARBOR_TEST_RUNTIME"   --reference local   --scope default   --default >/dev/null
+"$BAHA" target new "$BASEHARBOR_TARGET"   --runtime-provider "$BASEHARBOR_TEST_RUNTIME"   --access "local-$BASEHARBOR_TEST_RUNTIME"   --reference local   --scope default   --default >/dev/null
 
 bash "$DEMO_ROOT/tests/core-bootstrap.sh"
 

@@ -4,11 +4,13 @@ source "$DEMO_ROOT/tests/lib.sh"
 
 section "Capability config matrix"
 
-python3 "$DEMO_ROOT/tests/config-matrix/contract_check.py"   --baha "$BAHA"   --demo-root "$DEMO_ROOT"   | tee "$ARTIFACT_DIR/config-matrix-contract.txt"
-
 matrix_root="$(mktemp -d "$DEMO_ROOT/.config-matrix.XXXXXX")"
+bootstrap_root=""
 cleanup_matrix() {
   local status=$?
+  if [ -n "$bootstrap_root" ]; then
+    rm -rf "$bootstrap_root"
+  fi
   if [ "$status" -eq 0 ]; then
     rm -rf "$matrix_root"
   else
@@ -19,22 +21,27 @@ trap cleanup_matrix EXIT
 
 # Runtime matrix applications need an installation owner for their Target,
 # including cases with no managed providers of their own. Bootstrap the shared
-# control plane outside each app repository so `baha up` does not read the Demo
-# Compose source as an application. The static contract suite remains
-# mutation-free and is qualified separately.
+# control plane using the same isolated project-root convention as
+# tests/core-bootstrap.sh. Keep its root under RUNNER_TEMP and bind both
+# commands to that exact root; the matrix root remains separate and outside
+# each application repository so `baha app up` does not read the Demo Compose
+# source as an application. The static contract suite remains mutation-free and
+# is qualified separately.
 if [ -z "${DEMO_SUITE:-}" ]; then
-  bootstrap_root="$matrix_root/control-plane"
-  mkdir -p "$bootstrap_root"
+  bootstrap_root="$(mktemp -d "${RUNNER_TEMP:-/tmp}/baseharbor-core-bootstrap.XXXXXX")"
   (
     cd "$bootstrap_root"
-    run_consented "$BAHA" up --yes >"$ARTIFACT_DIR/config-matrix-core-up.txt" 2>&1 || {
-      cat "$ARTIFACT_DIR/config-matrix-core-up.txt" >&2
+    export BASEHARBOR_DEMO_ALLOWED_PROJECT_ROOT="$bootstrap_root"
+    if ! run_consented "$BAHA" platform local up --yes >"$ARTIFACT_DIR/core-bootstrap-up.txt" 2>&1; then
+      cat "$ARTIFACT_DIR/core-bootstrap-up.txt" >&2
       exit 1
-    }
-    "$BAHA" doctor >"$ARTIFACT_DIR/config-matrix-core-doctor.txt"
-    grep -q '^READY' "$ARTIFACT_DIR/config-matrix-core-doctor.txt"
+    fi
+    assert_local_core_ready "$ARTIFACT_DIR/core-bootstrap-doctor.json"
+    reference_managed_owner --fresh
   )
 fi
+
+python3 "$DEMO_ROOT/tests/config-matrix/contract_check.py"   --baha "$BAHA"   --demo-root "$DEMO_ROOT"   | tee "$ARTIFACT_DIR/config-matrix-contract.txt"
 
 run_runtime_case() {
   local case_id="$1"
@@ -51,24 +58,26 @@ run_runtime_case() {
   (
     cd "$case_root"
     export DEMO_HTTP_PORT="$port"
+    reference_managed_owner
 
     manifest_before="$(sha256sum baseharbor.yaml | awk '{print $1}')"
-    "$BAHA" app init --quick --json >"$ARTIFACT_DIR/config-matrix-$case_id-init.json"
+    "$BAHA" app setup init --quick --json >"$ARTIFACT_DIR/config-matrix-$case_id-init.json"
     test "$manifest_before" = "$(sha256sum baseharbor.yaml | awk '{print $1}')"
     # Source init is read-only. The first acknowledged apply materializes the
     # selected providers; its internal preflight still precedes mutation. The
     # public preflight can then verify real OpenBao/secret prerequisites.
-    if ! run_consented "$BAHA" up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-up.txt" 2>&1; then
+    if ! run_consented "$BAHA" app up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-up.txt" 2>&1; then
       cat "$ARTIFACT_DIR/config-matrix-$case_id-up.txt" >&2
       return 1
     fi
+    reference_managed_owner
     if ! "$BAHA" app preflight >"$ARTIFACT_DIR/config-matrix-$case_id-preflight.txt" 2>&1; then
       cat "$ARTIFACT_DIR/config-matrix-$case_id-preflight.txt" >&2
       return 1
     fi
-    "$BAHA" status -o json >"$ARTIFACT_DIR/config-matrix-$case_id-status.json"
-    "$BAHA" doctor >"$ARTIFACT_DIR/config-matrix-$case_id-doctor.txt"
-    "$BAHA" app env --format json >"$ARTIFACT_DIR/config-matrix-$case_id-env.json"
+    "$BAHA" app status -o json >"$ARTIFACT_DIR/config-matrix-$case_id-status.json"
+    "$BAHA" app doctor >"$ARTIFACT_DIR/config-matrix-$case_id-doctor.txt"
+    "$BAHA" app data env --format json >"$ARTIFACT_DIR/config-matrix-$case_id-env.json"
 
     jq -e '.state == "running"' "$ARTIFACT_DIR/config-matrix-$case_id-status.json" >/dev/null
     grep -q '^READY' "$ARTIFACT_DIR/config-matrix-$case_id-doctor.txt"
@@ -111,10 +120,12 @@ run_runtime_case() {
     esac
 
     run_consented "$BAHA" app down >"$ARTIFACT_DIR/config-matrix-$case_id-down.txt"
-    run_consented "$BAHA" up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-reup.txt"
-    "$BAHA" doctor >"$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
+    run_consented "$BAHA" app up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-reup.txt"
+    reference_managed_owner
+    "$BAHA" app doctor >"$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
     grep -q '^READY' "$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
-    run_consented "$BAHA" app destroy --yes --full-reset >"$ARTIFACT_DIR/config-matrix-$case_id-destroy.txt"
+    reference_managed_owner
+    run_consented "$BAHA" app setup destroy --yes >"$ARTIFACT_DIR/config-matrix-$case_id-destroy.txt"
   )
 
   assert_no_secret_leak "$ARTIFACT_DIR/config-matrix-$case_id-status.json"

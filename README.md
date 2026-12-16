@@ -5,39 +5,48 @@
 <h1 align="center">BaseHarbor Demo</h1>
 <p align="center"><strong>A normal application repository adopted through BaseHarbor's source-neutral workload model.</strong></p>
 
-This repository starts as an ordinary application repository: no committed `baseharbor.yaml`, no prepared BaseHarbor state and no provider-specific application contract. Its Compose `x-baseharbor` extension declares that the demo's management-login display uses the Target's OpenBao-managed development credentials; `baha app init` carries those sources into the generated app contract automatically.
+This repository starts as an ordinary application repository: no committed `baseharbor.yaml`, no prepared BaseHarbor state and no provider-specific application contract. Its Compose `x-baseharbor` extension declares that the demo's management-login display uses the Target's OpenBao-managed development credentials; `baha app setup init` carries those sources into the generated app contract automatically.
 
-## BaseHarbor v0.4.27 candidate compatibility
+## BaseHarbor compatibility
 
-This branch prepares the demo for the v0.4.27 candidate; it is not a published
-release or a completed native acceptance claim. `baseharbor-core.ref` pins the
-exact Core source. The [candidate release notes](https://github.com/mcpdev80/baseharbor/blob/develop/docs/releases/v0.4.27.md) describe the intended interface; native evidence must match the final immutable source matrix.
+For v0.4.28.1 verification, use the Demo commit recorded by the Core
+candidate in `docs/releases/v0.4.28.1.demo-ref`. Run the acceptance suite
+with that exact Core commit. This repository's `baseharbor-core.ref` is the
+default Core source for standalone Demo checks.
 
-This demo explicitly requests managed SQL and other capabilities; it therefore
-resolves providers from those selected capabilities and their genuine dependencies.
-An independently enabled management Core includes SQL, Secrets and Identity;
-requesting application SQL does not itself enable that management installation. Other supported local
-applications without managed capability requirements can run without Core or
-login; SQL is no longer implicit. BaseHarbor generates application IDs during
-explicit initialization; neither authored YAML nor MCP clients supply an ID. The existing ordinary application and service
-binding paths remain the compatibility test, not a new application SDK.
+This demo explicitly requests managed SQL and other capabilities. BaseHarbor
+selects their providers and dependencies from those requests. A management
+Core provides SQL, Secrets and Identity. Other local applications can run
+without Core or login when they have no managed capability requirements.
+BaseHarbor assigns application IDs during initialization. The application
+consumes standard service bindings.
 
-Use `baha app sql` and `baha app cache`. Remote runtime-node Targets use an
-enrolled Node Connector; developer workstations connect directly to Core-hosted
-Docker and Podman Targets. Console uses the protected Core API. Native acceptance must
-prove Docker/rootless Podman lifecycle, backup/recovery and foreign ownership
-preservation with this immutable source before readiness is declared.
+Native acceptance verifies Docker and Podman lifecycle, backup and recovery,
+and foreign ownership preservation. The active v0.4.28.1 pair is Core and
+Demo. Console and the Node Connector are archived.
 
 ## Try it
 
 Requirements: Linux, Docker or Podman, Git, and `baha` in `PATH`.
 
-From a pristine checkout:
+For this Demo on a fresh machine, start Core on the selected local Target,
+wait for readiness and enroll the first managed tenant owner. On a
+Podman-only host, register an explicit rootless Podman Target before starting
+Core.
 
 ```bash
-baha app inspect .
-baha app init
-baha up
+baha platform local up
+baha access tenant init -e dev
+baha platform local doctor --json
+```
+
+Complete the managed Keycloak sign-in when prompted. Then adopt the Demo from
+a pristine checkout:
+
+```bash
+baha app setup inspect .
+baha app setup init
+baha app up
 ```
 
 That's the normal developer path.
@@ -49,24 +58,28 @@ baha target
 baha target -o json
 ```
 
-For explicit local targets, create and activate one before `baha up`, for example:
+For explicit local targets, create and activate one before `baha app up`, for example:
 
 ```bash
-baha target create laptop-docker --provider docker --access local-docker --reference local --scope default --default
-eval "$(baha target activate laptop-docker)"
+baha target new laptop-docker --runtime-provider docker --access local-docker --reference local --scope default --default
+eval "$(baha context use laptop-docker)"
 ```
+
+Run the Core setup and Demo commands against the same Target. For rootless
+Podman use `--runtime-provider podman --access local-podman` with a distinct
+Target name.
 
 ### Optional shell integration
 
 The normal demo does not require shell customization. If you want it afterwards:
 
 ```bash
-source <(baha completion bash)
-source <(baha shell-init bash)
-baha config prompt
+source <(baha system shell completion bash)
+source <(baha system shell init bash)
+baha system shell prompt
 ```
 
-`baha config prompt` opens the guided prompt wizard. Completion and prompt integration are optional developer conveniences and do not change Target identity or deployment ownership.
+`baha system shell prompt` opens the guided prompt wizard. Completion and prompt integration are optional developer conveniences and do not change Target identity or deployment ownership.
 
 - `inspect` shows what BaseHarbor detects without changing the repository.
 - `init` turns the detected application intent into `baseharbor.yaml`.
@@ -77,8 +90,8 @@ On the first run BaseHarbor can ask for required setup such as the OpenBao recov
 ## Check the application
 
 ```bash
-baha status
-baha doctor
+baha app status
+baha app doctor
 ```
 
 `status` shows the current application state. `doctor` verifies the application boundary and reports actionable problems.
@@ -107,31 +120,31 @@ After the main demo is READY:
 ```bash
 (
   cd companion-app
-  baha app inspect .
-  baha app init --quick
-  baha up --yes
-  baha doctor
+  baha app setup inspect .
+  baha app setup init --quick
+  baha app up --yes
+  baha app doctor
 )
 ```
 
-The companion application exposes `/healthz` and `/hello` through its canonical BaseHarbor development route. Use `baha status` from `companion-app/` to read the effective HTTPS URL and gateway port; the runtime may select a fallback host port when a preferred port is already occupied.
+The companion application exposes `/healthz` and `/hello` through its canonical BaseHarbor development route. Use `baha app status` from `companion-app/` to read the effective HTTPS URL and gateway port; the runtime may select a fallback host port when a preferred port is already occupied.
 
 Create the same directed connection used by the release acceptance suite:
 
 ```bash
-baha connect demo/demo-app companion-app/companion-app
-baha connections
+baha app connection add demo/demo-app companion-app/companion-app
+baha app connection list
 
 (
   cd companion-app
-  baha status
+  baha app status
 )
 ```
 
 Remove the connection again:
 
 ```bash
-baha disconnect demo/demo-app companion-app/companion-app
+baha app connection remove demo/demo-app companion-app/companion-app
 ```
 
 When you are finished with the second app:
@@ -139,7 +152,7 @@ When you are finished with the second app:
 ```bash
 (
   cd companion-app
-  baha app destroy --yes
+  baha app setup destroy --yes
 )
 ```
 
@@ -207,9 +220,9 @@ The application calls the issuer's standard `/.well-known/openid-configuration` 
 
 The guided demo keeps provider placement explicit and capability-first. Repository workload syntax stays outside the portable application contract: `baseharbor.yaml` contains only logical workload components.
 
-Availability stays equally small in portable intent: a global `ha: true|false` plus sparse per-component overrides where needed. Provider/runtime topology, replica/member identities and failure-domain mechanics remain BaseHarbor realization details. `baha status` and `baha doctor` report the resolved availability truth and fail closed when a selected realization cannot satisfy the requested guarantee. Management credentials, application-service credentials and internal machine identities remain separate ownership classes; the demo never receives provider-admin credentials as application bindings. The scanner may resolve an obviously dominant repository source without persisting extra metadata; `baseharbor.repository.yaml` is written only when an explicit source choice must be retained. Shared PostgreSQL and cache Valkey remain Target-owned with application-isolated resources; durable key-value, document-database and messaging capabilities are exercised through dedicated atomic provider gates so their heavier application-scoped providers do not inflate every guided run.
+Availability stays equally small in portable intent: a global `ha: true|false` plus sparse per-component overrides where needed. Provider/runtime topology, replica/member identities and failure-domain mechanics remain BaseHarbor realization details. `baha app status` and `baha app doctor` report the resolved availability truth and fail closed when a selected realization cannot satisfy the requested guarantee. Management credentials, application-service credentials and internal machine identities remain separate ownership classes; the demo never receives provider-admin credentials as application bindings. The scanner may resolve an obviously dominant repository source without persisting extra metadata; `baseharbor.repository.yaml` is written only when an explicit source choice must be retained. Shared PostgreSQL and cache Valkey remain Target-owned with application-isolated resources; durable key-value, document-database and messaging capabilities are exercised through dedicated atomic provider gates so their heavier application-scoped providers do not inflate every guided run.
 
-The guided demo also selects the optional management surfaces. In local dev, `baha status` reports their HTTPS URLs and semantic purpose:
+The guided demo also selects the optional management surfaces. In local dev, `baha app status` reports their HTTPS URLs and semantic purpose:
 
 - PostgreSQL -> pgAdmin
 - cache -> Redis Commander
@@ -236,22 +249,22 @@ https://secrets.baha.localhost
 https://metrics.baha.localhost
 ```
 
-Random loopback ports remain runtime implementation detail. The domain can be inspected or changed with `baha dev domain [DOMAIN]`.
+Random loopback ports remain runtime implementation detail. The domain can be inspected or changed with `baha system domain [DOMAIN]`.
 
-Selected development management surfaces reuse one Target- and environment-scoped developer login. The default username is `developer`, but it is only a default: set another username explicitly with `baha dev credentials --username USER`. The credential is reused by later shared management surfaces in the same Target/environment. The password is revealed only through the explicit `baha dev credentials` command and is never included in normal status, doctor or acceptance evidence.
+Selected development management surfaces reuse one Target- and environment-scoped developer login. The default username is `developer`, but it is only a default: set another username explicitly with `baha system credentials --username USER`. The credential is reused by later shared management surfaces in the same Target/environment. The password is revealed only through the explicit `baha system credentials` command and is never included in normal status, doctor or acceptance evidence.
 
 ## Backup and restore
 
 Interactive backup:
 
 ```bash
-baha app backup
+baha app data backup
 ```
 
 Restore the created archive:
 
 ```bash
-baha app restore ./<backup>.bhbackup
+baha app data restore ./<backup>.bhbackup
 ```
 
 BaseHarbor encrypts the recovery unit, verifies it before restore and only reports success after the restored application is healthy again.
@@ -269,13 +282,13 @@ baha app down
 Bring it back:
 
 ```bash
-baha up
+baha app up
 ```
 
 Remove the managed application resources:
 
 ```bash
-baha app destroy --yes
+baha app setup destroy --yes
 ```
 
 The repository-owned Compose files stay untouched.
@@ -283,8 +296,8 @@ The repository-owned Compose files stay untouched.
 To intentionally remove the complete BaseHarbor-managed installation state across all Targets while preserving application source repositories:
 
 ```bash
-baha destroy --all
-baha destroy --all --yes
+baha platform destroy
+baha platform destroy --yes
 ```
 
 Without `--yes`, interactive use requires confirmation. The full acceptance suite exercises this cleanup as its final destructive gate.
@@ -316,17 +329,27 @@ The application describes what it needs. BaseHarbor decides how that intent is r
 
 ## Run the full acceptance suite
 
-Against a published BaseHarbor release:
+For a published release, set `BASEHARBOR_VERSION` to its published tag and
+run the suite from the Demo revision recorded by that release.
 
 ```bash
-BASEHARBOR_SOURCE_REF="$(cat baseharbor-core.ref)" bash scripts/acceptance.sh
+: "${BASEHARBOR_VERSION:?Set BASEHARBOR_VERSION to the published tag}"
+env -u BASEHARBOR_SOURCE_REF BASEHARBOR_VERSION="$BASEHARBOR_VERSION" bash scripts/acceptance.sh
 ```
 
-Against a candidate commit or ref:
+For a Core candidate, use the Demo checkout named by its release pin and
+provide the full Core SHA. Run separately with `docker` and `podman` in
+`BASEHARBOR_TEST_RUNTIME`.
 
 ```bash
-BASEHARBOR_SOURCE_REF=<commit-or-ref> bash scripts/acceptance.sh
+: "${CORE_SHA:?Set CORE_SHA to the full Core commit SHA}"
+BASEHARBOR_SOURCE_REF="$CORE_SHA" BASEHARBOR_TEST_RUNTIME=docker \
+  BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER=1 bash scripts/acceptance.sh
 ```
+
+The managed-owner setting selects real Keycloak enrollment for the fresh
+reference journey. The team-authority gate uses its own isolated fixture
+through Core's Targeted Atomic Gate workflow.
 
 The release validation uses independently rerunnable atomic gates. Static contract/DX gates require no provider containers; Docker and Podman gates start only the resource profile required by the selected capability. Dedicated gates cover durable key-value, MongoDB document storage, RabbitMQ messaging, managed OIDC identity, observability, reconciliation, failure, recovery and final cleanup.
 
@@ -360,7 +383,5 @@ https://localhost:8080
 ```
 
 The certificate is intentionally local/self-signed in standalone mode. Under BaseHarbor, certificate issuance, projection and trust are managed by BaseHarbor instead.
-
-The candidate Core source is pinned in `baseharbor-core.ref`. The installer uses that immutable source by default; explicit `BASEHARBOR_SOURCE_REF` or `BASEHARBOR_VERSION` selections take precedence. Historical v0.4.25 compatibility and runtime acceptance are recorded in [Core PR #881](https://github.com/mcpdev80/baseharbor/pull/881). The v0.4.27 candidate needs its own qualification against the final immutable source matrix.
 
 Shared cache bindings supply `REDIS_KEY_PREFIX` / `VALKEY_KEY_PREFIX`; the demo prefixes its keys so separate applications can safely consume one Core-owned Valkey provider. Native qualification rejects additional Shared SQL deployments, including a separate Keycloak database server. AppScoped remains an explicit independent deployment.
