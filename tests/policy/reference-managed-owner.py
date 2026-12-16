@@ -14,6 +14,7 @@ import time
 from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request
 
@@ -50,7 +51,7 @@ class LocalRedirects(HTTPRedirectHandler):
         if (target.scheme, target.netloc) != (self.issuer.scheme, self.issuer.netloc) and (
             target.scheme, target.netloc, target.path
         ) != (self.callback.scheme, self.callback.netloc, self.callback.path):
-            raise ValueError("unexpected redirect outside the owned issuer or loopback callback")
+            raise EnrollmentError("verified-redirect-origin")
         return super().redirect_request(req, fp, code, msg, headers, new_url)
 
 
@@ -117,13 +118,23 @@ def parse_page(response):
     return page
 
 
+def open_flow_page(client, request, phase):
+    try:
+        return client.open(request, timeout=25)
+    except HTTPError as exc:
+        exc.close()
+        raise EnrollmentError(f"{phase}-http-{exc.code}") from exc
+    except (URLError, TimeoutError) as exc:
+        raise EnrollmentError(f"{phase}-unavailable") from exc
+
+
 def complete_web_flow(url, trust, username, password, register):
     origin = urlsplit(url)
     callback = urlsplit(parse_qs(origin.query)["redirect_uri"][0])
     if origin.scheme != "https" or not origin.hostname.endswith(".localhost"):
-        raise ValueError("the managed issuer must use the fixture's local HTTPS origin")
+        raise EnrollmentError("verified-issuer-origin")
     if callback.scheme != "http" or callback.hostname != "127.0.0.1" or callback.path != "/callback":
-        raise ValueError("the OAuth callback must use local loopback")
+        raise EnrollmentError("verified-callback-origin")
 
     resolve = socket.getaddrinfo
 
@@ -141,25 +152,31 @@ def complete_web_flow(url, trust, username, password, register):
             resolved = urljoin(page_url, link)
             destination = urlsplit(resolved)
             if (destination.scheme, destination.netloc) != (origin.scheme, origin.netloc):
-                raise ValueError("the login form must post to its verified issuer")
+                raise EnrollmentError("verified-form-origin")
             return resolved
 
-        with client.open(url, timeout=25) as login:
+        with open_flow_page(client, url, "authorization-page") as login:
             page = parse_page(login)
             page_url = login.url
         if register:
-            link = next(href for href in page.links if "/registrations?" in href or "/registration?" in href)
-            with client.open(issuer_url(page_url, link), timeout=25) as registration:
+            link = next((href for href in page.links if "/registrations?" in href or "/registration?" in href), None)
+            if link is None:
+                raise EnrollmentError("registration-link")
+            with open_flow_page(client, issuer_url(page_url, link), "registration-page") as registration:
                 page = parse_page(registration)
                 page_url = registration.url
-        action, fields = next((action, data) for action, data in page.forms if "password" in data)
+        form = next(((action, data) for action, data in page.forms if "password" in data), None)
+        if form is None:
+            raise EnrollmentError("operator-login-form")
+        action, fields = form
         fields.update(username=username, password=password)
         if register:
             fields.update(firstName="Demo", lastName="Fixture", email=username + "@example.invalid",
                           **{"password-confirm": password})
-        with client.open(Request(issuer_url(page_url, action), urlencode(fields).encode(), method="POST"), timeout=25) as result:
+        request = Request(issuer_url(page_url, action), urlencode(fields).encode(), method="POST")
+        with open_flow_page(client, request, "operator-form-submit") as result:
             if b"BaseHarbor login successful" not in result.read():
-                raise RuntimeError("the verified Core did not receive an OAuth callback")
+                raise EnrollmentError("operator-callback-missing")
     finally:
         socket.getaddrinfo = resolve
 
@@ -212,6 +229,8 @@ def main():
         url = get_authorization_url(master, output)
         try:
             complete_web_flow(url, trust, username, password, args.fresh)
+        except EnrollmentError:
+            raise
         except Exception as exc:
             raise EnrollmentError("verified-browser-flow") from exc
         if args.fresh:

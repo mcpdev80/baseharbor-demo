@@ -117,6 +117,7 @@ python3 "$DEMO_ROOT/tests/native-default-topology.py" --profile recovery \
   --wait-required-providers-seconds 30 \
   --output "$ARTIFACT_DIR/native-topology-before.json"
 ( cd "$DEMO_ROOT" && run_consented "$BAHA" app up --yes )
+reference_managed_owner
 python3 "$DEMO_ROOT/tests/native-default-topology.py" --profile recovery \
   --compare-keycloak-baseline "$ARTIFACT_DIR/recovery-keycloak-baseline.json" \
   --wait-required-providers-seconds 30 \
@@ -204,6 +205,7 @@ PY
   run_consented "$BAHA" app data restore "$ARTIFACT_DIR/demo.bhbackup" \
     --password-file "$ARTIFACT_DIR/backup.pass" \
     > "$ARTIFACT_DIR/restore.txt"
+  reference_managed_owner
 
   python3 "$DEMO_ROOT/tests/native-default-topology.py" --profile recovery \
     --compare-keycloak-baseline "$ARTIFACT_DIR/recovery-keycloak-baseline.json" \
