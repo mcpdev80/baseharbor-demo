@@ -56,17 +56,27 @@ def footprint_parity(project):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     expected = footprint(project)
-    with module.mcp_session(BAHA, project, {**os.environ, "BASEHARBOR_LOGS_ENABLED": "false"}) as call:
-        result = call("tools/call", {"name": "baseharbor.app.footprint.show", "arguments": {
-            "target": expected["target"]}})
-        if result.get("isError"):
-            code = (result.get("structuredContent") or {}).get("error", {}).get("code", "unclassified")
-            raise RuntimeError(f"native MCP Footprint denied ({code})")
-        if result.get("structuredContent") != expected:
-            raise RuntimeError("actual native CLI JSON/MCP Footprint contracts differ")
-        if os.environ.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1":
-            module.assert_edit_denials(call, expected["target"])
-    return expected
+    env = {**os.environ, "BASEHARBOR_LOGS_ENABLED": "false"}
+    managed = env.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1"
+    for attempt in range(2):
+        renew_managed_owner(project, env)
+        with module.mcp_session(BAHA, project, env) as call:
+            result = call("tools/call", {"name": "baseharbor.app.footprint.show", "arguments": {
+                "target": expected["target"]}})
+            if result.get("isError"):
+                structured = result.get("structuredContent") or {}
+                error = structured.get("error", {})
+                code = error.get("code", "unclassified")
+                if (attempt == 0 and managed and structured.get("contract_version") == "v1"
+                        and code == "authentication_failed"
+                        and error.get("cause") == "operator_authentication_required"):
+                    continue
+                raise RuntimeError(f"native MCP Footprint denied ({code})")
+            if result.get("structuredContent") != expected:
+                raise RuntimeError("actual native CLI JSON/MCP Footprint contracts differ")
+            if managed:
+                module.assert_edit_denials(call, expected["target"])
+            return expected
 
 
 def filesystem_snapshot(roots):

@@ -24,6 +24,47 @@ owner_spec.loader.exec_module(owner)
 
 
 class ConsentTests(unittest.TestCase):
+    def test_lifecycle_retries_only_the_selected_managed_plan_read(self):
+        test = Path(__file__).parent / "lifecycle/run.sh"
+        for cause, resource, mode, succeeds in (
+                ("operator_authentication_required", "demo-native/dev", "1", True),
+                ("operator_authentication_required", "other/dev", "1", False),
+                ("operator_authentication_required", "demo-native/dev", "0", False),
+                ("other", "demo-native/dev", "1", False)):
+            with self.subTest(cause=cause, resource=resource, mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "tests").mkdir()
+                (root / "baseharbor.yaml").write_text("fixture\n")
+                (root / "tests/lib.sh").write_text(
+                    'section() { :; }\n'
+                    'pass() { :; }\n'
+                    'assert_no_secret_leak() { :; }\n'
+                    'run_consented() { "$@"; }\n'
+                    'reference_managed_owner() { touch "$ARTIFACT_DIR/verified-owner"; }\n'
+                    'run_json() {\n'
+                    '  if test -f "$ARTIFACT_DIR/first-attempt"; then touch "$ARTIFACT_DIR/second-attempt"; return; fi\n'
+                    '  test -f "$ARTIFACT_DIR/verified-owner" || return 42\n'
+                    '  touch "$ARTIFACT_DIR/first-attempt"\n'
+                    '  printf "%s\\n" "$FAILURE" >"$ARTIFACT_DIR/plan.stderr.txt"\n'
+                    '  return 1\n'
+                    '}\n')
+                (root / "tests/policy").mkdir()
+                (root / "tests/policy/operator-test-certificate.sh").write_text(
+                    'operator_test_idp_setup() { :; }\noperator_test_idp_cleanup() { :; }\n')
+                binary = root / "baha"
+                binary.write_text('#!/bin/sh\nif [ "$2" = status ] && [ "$3" = -o ]; then echo \'{"ready":true}\'; else echo READY; fi\n')
+                binary.chmod(0o700)
+                result = subprocess.run(
+                    ["bash", str(test)], capture_output=True, check=False,
+                    env={**os.environ, "CI": "true", "DEMO_ROOT": str(root), "ARTIFACT_DIR": str(root),
+                         "BAHA": str(binary), "BASEHARBOR_TARGET": "demo-native",
+                         "BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER": mode,
+                         "FAILURE": json.dumps({"contract_version": "v1", "error": {
+                             "code": "authentication_failed", "cause": cause, "resource": resource}})},
+                )
+                self.assertEqual(succeeds, result.returncode == 0, result.stderr)
+                self.assertEqual(succeeds, (root / "second-attempt").exists())
+
     def test_owner_refusal_reports_only_the_controlled_failure_category(self):
         args = ["fixture-baha", "app", "up"]
         env = {"BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER": "1"}
