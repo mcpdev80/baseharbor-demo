@@ -39,6 +39,7 @@ pass "Plan / Preflight / Status / Doctor" "advanced read-only diagnostics remain
   cd "$DEMO_ROOT"
   run_consented "$BAHA" app down
   run_consented "$BAHA" app up | tee "$ARTIFACT_DIR/up-after-down.txt"
+  reference_managed_owner
   "$BAHA" app doctor | tee "$ARTIFACT_DIR/doctor-after-resume.txt"
 )
 grep -q '^READY' "$ARTIFACT_DIR/doctor-after-resume.txt"
@@ -47,6 +48,7 @@ pass "Down / Up" "recommended repository command resumes persistent runtime"
 (
   cd "$DEMO_ROOT"
   run_consented "$BAHA" app up > "$ARTIFACT_DIR/up-idempotent.txt"
+  reference_managed_owner
 )
 (
   cd "$DEMO_ROOT"

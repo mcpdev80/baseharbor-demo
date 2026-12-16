@@ -70,6 +70,7 @@ run_runtime_case() {
       cat "$ARTIFACT_DIR/config-matrix-$case_id-up.txt" >&2
       return 1
     fi
+    reference_managed_owner
     if ! "$BAHA" app preflight >"$ARTIFACT_DIR/config-matrix-$case_id-preflight.txt" 2>&1; then
       cat "$ARTIFACT_DIR/config-matrix-$case_id-preflight.txt" >&2
       return 1
@@ -120,6 +121,7 @@ run_runtime_case() {
 
     run_consented "$BAHA" app down >"$ARTIFACT_DIR/config-matrix-$case_id-down.txt"
     run_consented "$BAHA" app up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-reup.txt"
+    reference_managed_owner
     "$BAHA" app doctor >"$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
     grep -q '^READY' "$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
     run_consented "$BAHA" app setup destroy --yes >"$ARTIFACT_DIR/config-matrix-$case_id-destroy.txt"

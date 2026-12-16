@@ -160,6 +160,18 @@ def flow_ready(core_path, exit_code, timeout=30):
 
 
 class ConsentCaptureRegression(unittest.TestCase):
+    def test_native_cli_rechecks_the_managed_owner_only_in_the_stock_journey(self):
+        project = Path("fixture-project")
+        managed = {"BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER": "1"}
+        with mock.patch.object(drive.subprocess, "run") as process:
+            drive.renew_managed_owner(project, {})
+            process.assert_not_called()
+            drive.renew_managed_owner(project, managed)
+            process.assert_called_once_with(
+                [sys.executable, str(drive.ROOT / "tests/policy/reference-managed-owner.py")],
+                cwd=project, env=managed, check=True, timeout=120,
+            )
+
     def test_guided_queue_prompt_accepts_detected_names_and_supplies_missing_default(self):
         prototype = next(rule for rule in drive.init_rules
                          if rule.pattern.pattern.startswith("Messaging queue instances"))

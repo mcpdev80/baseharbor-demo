@@ -18,7 +18,7 @@ from drive import (ANSI_ESCAPE, ARTIFACT_DIR, BAHA, ROOT, Rule,
                    capture_confirm_hash, capture_provider_impact_candidate_hash,
                    contains_candidate_abort_prompt, find_foreign_error_signature,
                    EXPECTED_CANDIDATE_CONSENT_REFUSAL, remove_known_candidate_consent_refusal,
-                   run_tty)
+                   renew_managed_owner, run_tty)
 
 NEEDS_END = r"No SQL, identity service, secrets service or management stack is mandatory\."
 PICKER_END = r"[Pp]: (?:optional )?provider preference(?: · b/←: previous row)? · Esc/Ctrl\+C: cancel"
@@ -34,8 +34,10 @@ def native_environment(runtime):
 
 
 def cli(project, *arguments):
+    env = {**os.environ, "BASEHARBOR_LOGS_ENABLED": "false"}
+    renew_managed_owner(project, env)
     return subprocess.check_output([BAHA, *arguments], cwd=project, timeout=120,
-                                   env={**os.environ, "BASEHARBOR_LOGS_ENABLED": "false"})
+                                   env=env)
 
 
 def footprint(project):
@@ -339,6 +341,7 @@ def apply_created_application(project, *, environment=None, name=None):
     """Bind the current source and run the normal explicitly consented lifecycle."""
     argv = [BAHA, "app", "up"]
     env = {**os.environ, "BASEHARBOR_LOGS_ENABLED": "false", **(environment or {})}
+    renew_managed_owner(project, env)
     first = subprocess.run(argv, cwd=project, env=env, capture_output=True, text=True, timeout=120)
     transcript = first.stdout + first.stderr
     digest = capture_confirm_hash(transcript)

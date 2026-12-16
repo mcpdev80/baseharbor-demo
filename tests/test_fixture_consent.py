@@ -24,6 +24,52 @@ owner_spec.loader.exec_module(owner)
 
 
 class ConsentTests(unittest.TestCase):
+    def test_config_matrix_renews_managed_session_after_runtime_start(self):
+        test = Path(__file__).parent / "config-matrix/run.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tests").mkdir()
+            trace = root / "trace"
+            (root / "tests/lib.sh").write_text(
+                'section() { :; }\n'
+                'assert_local_core_ready() { :; }\n'
+                'reference_managed_owner() { printf "owner %s\\n" "$*" >>"$TRACE"; }\n'
+                'run_consented() { shift; printf "consented %s\\n" "$*" >>"$TRACE"; }\n'
+                'python3() {\n'
+                '  case "$1" in */render*.py) printf "fixture\\n" >"${!#}";; esac\n'
+                '}\n'
+            )
+            binary = root / "baha"
+            binary.write_text(
+                '#!/bin/sh\n'
+                'printf "cli %s\\n" "$*" >>"$TRACE"\n'
+                '[ "$*" != "app preflight" ]\n'
+            )
+            binary.chmod(0o700)
+            result = subprocess.run(
+                ["bash", str(test)], cwd=root, capture_output=True, text=True, timeout=5,
+                env=dict(os.environ, TRACE=str(trace), DEMO_ROOT=str(root), RUNNER_TEMP=str(root),
+                         ARTIFACT_DIR=str(root), BAHA=str(binary), DEMO_SUITE=""),
+            )
+            self.assertEqual(result.returncode, 1)
+            commands = trace.read_text().splitlines()
+            start = commands.index("consented app up --yes")
+            self.assertEqual(commands[start:start + 3], [
+                "consented app up --yes", "owner ", "cli app preflight",
+            ])
+
+    def test_managed_owner_reports_safe_browser_failure_phase(self):
+        private_url = "https://issuer.localhost/path?code=private-authorization-value"
+        client = mock.Mock()
+        client.open.side_effect = owner.HTTPError(
+            private_url, 503, "internal authorization detail", {}, None,
+        )
+        with self.assertRaisesRegex(owner.EnrollmentError, "^authorization-page-http-503$"):
+            owner.open_flow_page(client, private_url, "authorization-page")
+        client.open.side_effect = owner.URLError(private_url)
+        with self.assertRaisesRegex(owner.EnrollmentError, "^operator-form-submit-unavailable$"):
+            owner.open_flow_page(client, private_url, "operator-form-submit")
+
     def test_reference_groups_keep_the_managed_operator_and_reenroll_after_reset(self):
         tests = Path(__file__).parent
         with tempfile.TemporaryDirectory() as temporary:

@@ -73,6 +73,7 @@ if [ "${DEMO_ATOMIC_GATE:-0}" = "1" ]; then
 else
   python3 "$DEMO_ROOT/tests/guided/drive.py"
 fi
+reference_managed_owner
 
 test -s "$DEMO_ROOT/baseharbor.yaml"
 compose_after="$(sha256sum "$DEMO_ROOT/compose.yaml" | awk '{print $1}')"
