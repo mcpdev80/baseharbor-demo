@@ -33,10 +33,10 @@ def native_environment(runtime):
     return environment
 
 
-def cli(project, *arguments):
+def cli(project, *arguments, timeout=120):
     env = {**os.environ, "BASEHARBOR_LOGS_ENABLED": "false"}
     renew_managed_owner(project, env)
-    return subprocess.check_output([BAHA, *arguments], cwd=project, timeout=120,
+    return subprocess.check_output([BAHA, *arguments], cwd=project, timeout=timeout,
                                    env=env)
 
 
