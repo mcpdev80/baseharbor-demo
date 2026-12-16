@@ -7,32 +7,41 @@
 
 This repository starts as an ordinary application repository: no committed `baseharbor.yaml`, no prepared BaseHarbor state and no provider-specific application contract. Its Compose `x-baseharbor` extension declares that the demo's management-login display uses the Target's OpenBao-managed development credentials; `baha app setup init` carries those sources into the generated app contract automatically.
 
-## BaseHarbor v0.4.27 candidate compatibility
+## BaseHarbor compatibility
 
-This branch prepares the demo for the v0.4.27 candidate; it is not a published
-release or a completed native acceptance claim. `baseharbor-core.ref` pins the
-exact Core source. The [candidate release notes](https://github.com/mcpdev80/baseharbor/blob/develop/docs/releases/v0.4.27.md) describe the intended interface; native evidence must match the final immutable source matrix.
+For v0.4.28.1 verification, use the Demo commit recorded by the Core
+candidate in `docs/releases/v0.4.28.1.demo-ref`. Run the acceptance suite
+with that exact Core commit. This repository's `baseharbor-core.ref` is the
+default Core source for standalone Demo checks.
 
-This demo explicitly requests managed SQL and other capabilities; it therefore
-resolves providers from those selected capabilities and their genuine dependencies.
-An independently enabled management Core includes SQL, Secrets and Identity;
-requesting application SQL does not itself enable that management installation. Other supported local
-applications without managed capability requirements can run without Core or
-login; SQL is no longer implicit. BaseHarbor generates application IDs during
-explicit initialization; neither authored YAML nor MCP clients supply an ID. The existing ordinary application and service
-binding paths remain the compatibility test, not a new application SDK.
+This demo explicitly requests managed SQL and other capabilities. BaseHarbor
+selects their providers and dependencies from those requests. A management
+Core provides SQL, Secrets and Identity. Other local applications can run
+without Core or login when they have no managed capability requirements.
+BaseHarbor assigns application IDs during initialization. The application
+consumes standard service bindings.
 
-Use `baha app data sql` and `baha app data cache`. Remote runtime-node Targets use an
-enrolled Node Connector; developer workstations connect directly to Core-hosted
-Docker and Podman Targets. Console uses the protected Core API. Native acceptance must
-prove Docker/rootless Podman lifecycle, backup/recovery and foreign ownership
-preservation with this immutable source before readiness is declared.
+Native acceptance verifies Docker and Podman lifecycle, backup and recovery,
+and foreign ownership preservation. The active v0.4.28.1 pair is Core and
+Demo. Console and the Node Connector are archived.
 
 ## Try it
 
 Requirements: Linux, Docker or Podman, Git, and `baha` in `PATH`.
 
-From a pristine checkout:
+For this Demo on a fresh machine, start Core on the selected local Target,
+wait for readiness and enroll the first managed tenant owner. On a
+Podman-only host, register an explicit rootless Podman Target before starting
+Core.
+
+```bash
+baha platform local up
+baha access tenant init -e dev
+baha platform local doctor --json
+```
+
+Complete the managed Keycloak sign-in when prompted. Then adopt the Demo from
+a pristine checkout:
 
 ```bash
 baha app setup inspect .
@@ -55,6 +64,10 @@ For explicit local targets, create and activate one before `baha app up`, for ex
 baha target new laptop-docker --runtime-provider docker --access local-docker --reference local --scope default --default
 eval "$(baha context use laptop-docker)"
 ```
+
+Run the Core setup and Demo commands against the same Target. For rootless
+Podman use `--runtime-provider podman --access local-podman` with a distinct
+Target name.
 
 ### Optional shell integration
 
@@ -316,17 +329,27 @@ The application describes what it needs. BaseHarbor decides how that intent is r
 
 ## Run the full acceptance suite
 
-Against a published BaseHarbor release:
+For a published release, set `BASEHARBOR_VERSION` to its published tag and
+run the suite from the Demo revision recorded by that release.
 
 ```bash
-BASEHARBOR_SOURCE_REF="$(cat baseharbor-core.ref)" bash scripts/acceptance.sh
+: "${BASEHARBOR_VERSION:?Set BASEHARBOR_VERSION to the published tag}"
+env -u BASEHARBOR_SOURCE_REF BASEHARBOR_VERSION="$BASEHARBOR_VERSION" bash scripts/acceptance.sh
 ```
 
-Against a candidate commit or ref:
+For a Core candidate, use the Demo checkout named by its release pin and
+provide the full Core SHA. Run separately with `docker` and `podman` in
+`BASEHARBOR_TEST_RUNTIME`.
 
 ```bash
-BASEHARBOR_SOURCE_REF=<commit-or-ref> bash scripts/acceptance.sh
+: "${CORE_SHA:?Set CORE_SHA to the full Core commit SHA}"
+BASEHARBOR_SOURCE_REF="$CORE_SHA" BASEHARBOR_TEST_RUNTIME=docker \
+  BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER=1 bash scripts/acceptance.sh
 ```
+
+The managed-owner setting selects real Keycloak enrollment for the fresh
+reference journey. The team-authority gate uses its own isolated fixture
+through Core's Targeted Atomic Gate workflow.
 
 The release validation uses independently rerunnable atomic gates. Static contract/DX gates require no provider containers; Docker and Podman gates start only the resource profile required by the selected capability. Dedicated gates cover durable key-value, MongoDB document storage, RabbitMQ messaging, managed OIDC identity, observability, reconciliation, failure, recovery and final cleanup.
 
@@ -360,7 +383,5 @@ https://localhost:8080
 ```
 
 The certificate is intentionally local/self-signed in standalone mode. Under BaseHarbor, certificate issuance, projection and trust are managed by BaseHarbor instead.
-
-The candidate Core source is pinned in `baseharbor-core.ref`. The installer uses that immutable source by default; explicit `BASEHARBOR_SOURCE_REF` or `BASEHARBOR_VERSION` selections take precedence. Historical v0.4.25 compatibility and runtime acceptance are recorded in [Core PR #881](https://github.com/mcpdev80/baseharbor/pull/881). The v0.4.27 candidate needs its own qualification against the final immutable source matrix.
 
 Shared cache bindings supply `REDIS_KEY_PREFIX` / `VALKEY_KEY_PREFIX`; the demo prefixes its keys so separate applications can safely consume one Core-owned Valkey provider. Native qualification rejects additional Shared SQL deployments, including a separate Keycloak database server. AppScoped remains an explicit independent deployment.
