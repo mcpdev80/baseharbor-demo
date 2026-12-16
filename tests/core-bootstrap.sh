@@ -11,6 +11,5 @@ trap 'rm -rf "$core_root"' EXIT
     cat "$ARTIFACT_DIR/core-bootstrap-up.txt" >&2
     exit 1
   }
-  "$BAHA" platform local doctor >"$ARTIFACT_DIR/core-bootstrap-doctor.txt"
-  grep -q '^READY' "$ARTIFACT_DIR/core-bootstrap-doctor.txt"
+  assert_local_core_ready "$ARTIFACT_DIR/core-bootstrap-doctor.json"
 )
