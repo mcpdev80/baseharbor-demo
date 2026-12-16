@@ -20,7 +20,7 @@ export BASEHARBOR_TARGET=init-source-fixture
 
 (
   cd "$workdir"
-  "$inspect_baha" app setup inspect . | tee "$ARTIFACT_DIR/inspect.txt"
+  "$inspect_baha" app setup inspect . | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/inspect.txt"
   "$inspect_baha" app setup inspect . -o json > "$ARTIFACT_DIR/inspect.json"
   jq -e . "$ARTIFACT_DIR/inspect.json" >/dev/null
   test ! -e baseharbor.yaml
@@ -46,7 +46,7 @@ export BASEHARBOR_TARGET=init-source-fixture
 
   python3 "$DEMO_ROOT/tests/static-adopt-fixture.py" "$BAHA" "$workdir" demo demo-app "$ARTIFACT_DIR/source-adopt.json"
   manifest_before="$(sha256sum baseharbor.yaml | awk '{print $1}')"
-  "$BAHA" app setup init --quick | tee "$ARTIFACT_DIR/init-quick.txt"
+  "$BAHA" app setup init --quick | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/init-quick.txt"
   test "$manifest_before" = "$(sha256sum baseharbor.yaml | awk '{print $1}')"
 )
 runtime_state="$(find "$BASEHARBOR_STATE_DIR" -type f -name runtime.env -print -quit)"

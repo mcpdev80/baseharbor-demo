@@ -41,7 +41,7 @@ if [ -z "${DEMO_SUITE:-}" ]; then
   )
 fi
 
-python3 "$DEMO_ROOT/tests/config-matrix/contract_check.py"   --baha "$BAHA"   --demo-root "$DEMO_ROOT"   | tee "$ARTIFACT_DIR/config-matrix-contract.txt"
+python3 "$DEMO_ROOT/tests/config-matrix/contract_check.py"   --baha "$BAHA"   --demo-root "$DEMO_ROOT"   | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/config-matrix-contract.txt"
 
 run_runtime_case() {
   local case_id="$1"
