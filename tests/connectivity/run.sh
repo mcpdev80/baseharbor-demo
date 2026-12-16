@@ -3,10 +3,15 @@ set -euo pipefail
 source "$DEMO_ROOT/tests/lib.sh"
 
 section "Cross-application connectivity"
-if [ -n "${CI:-}" ]; then
+reference_owner="${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}"
+candidate_editor=false
+if [ "$reference_owner" = "1" ]; then
+  reference_managed_owner
+elif [ -n "${CI:-}" ]; then
   source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
   trap operator_test_idp_cleanup EXIT
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
+    candidate_editor=true
     operator_test_idp_setup dev editor
   else
     operator_test_idp_setup dev
@@ -32,7 +37,7 @@ cleanup_companion() {
     printf 'Companion cleanup failed; source retained at %s\n' "$companion" >&2
     [ "$status" -ne 0 ] || status="$cleanup_status"
   fi
-  if [ -n "${CI:-}" ]; then
+  if [ -n "${CI:-}" ] && [ "$reference_owner" != "1" ]; then
     operator_test_idp_cleanup
   fi
   exit "$status"
@@ -159,8 +164,10 @@ companion_app_name="$(awk '/^[[:space:]]*name:[[:space:]]*/ {sub(/^[[:space:]]*n
 printf '%s\n' "$companion_app_name" > "$ARTIFACT_DIR/companion-app-name.txt"
 pass "Companion Adoption" "second ordinary Compose app adopted through baha app up"
 
-if [ -n "${CI:-}" ]; then
-  if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
+if [ "$reference_owner" = "1" ]; then
+  reference_managed_owner
+elif [ -n "${CI:-}" ]; then
+  if [ "$candidate_editor" = true ]; then
     (cd "$DEMO_ROOT" && operator_test_idp_login dev --candidate-editor-fixture)
   else
     (cd "$DEMO_ROOT" && operator_test_idp_login dev)
@@ -170,7 +177,7 @@ fi
 (
   cd "$companion"
   "$BAHA" app setup inspect . -o json > "$ARTIFACT_DIR/companion-inspect-after-up.json"
-  if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
+  if [ "$candidate_editor" = true ]; then
     env -u DEMO_ATOMIC_GATE -u BASEHARBOR_DEMO_OPERATOR_GATE "$BAHA" app status -o json > "$ARTIFACT_DIR/companion-status.json"
   else
     "$BAHA" app status -o json > "$ARTIFACT_DIR/companion-status.json"
@@ -180,7 +187,7 @@ fi
 
 (
   cd "$DEMO_ROOT"
-  if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
+  if [ "$candidate_editor" = true ]; then
     connect_command=(run_candidate_connection add demo/demo-app "$companion_app_name/companion-app")
   else
     connect_command=("$BAHA" app connection add demo/demo-app "$companion_app_name/companion-app")
@@ -190,7 +197,7 @@ fi
     cat "$ARTIFACT_DIR/connectivity-runtime-containers.tsv" >&2 || true
     exit 1
   fi
-  if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
+  if [ "$candidate_editor" = true ]; then
     run_candidate_connection list > "$ARTIFACT_DIR/connections.txt"
   else
     "$BAHA" app connection list > "$ARTIFACT_DIR/connections.txt"
@@ -202,7 +209,7 @@ pass "Cross-App Connectivity" "directed connection created"
 
 (
   cd "$DEMO_ROOT"
-  if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
+  if [ "$candidate_editor" = true ]; then
     run_candidate_connection remove demo/demo-app "$companion_app_name/companion-app" > "$ARTIFACT_DIR/disconnect.txt"
     run_candidate_connection list > "$ARTIFACT_DIR/connections-after-disconnect.txt"
   else
@@ -219,6 +226,6 @@ pass "Cross-App Isolation" "disconnect removed directed access"
 )
 trap - EXIT
 rm -rf "$companion_parent"
-if [ -n "${CI:-}" ]; then
+if [ -n "${CI:-}" ] && [ "$reference_owner" != "1" ]; then
   operator_test_idp_cleanup
 fi
