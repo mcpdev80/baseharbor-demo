@@ -183,6 +183,22 @@ class ConsentTests(unittest.TestCase):
         with self.assertRaisesRegex(owner.EnrollmentError, "^operator-form-submit-unavailable$"):
             owner.open_flow_page(client, private_url, "operator-form-submit")
 
+    def test_headless_browser_delivers_only_the_expected_callback_to_a_private_file(self):
+        issuer = owner.urlsplit("https://issuer.localhost/realms/bh-operators-dev")
+        callback = owner.urlsplit("http://127.0.0.1:18080/callback")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "callback"
+            redirects = owner.LocalRedirects(issuer, callback, path)
+            for url in ("http://127.0.0.1:18081/callback", "http://127.0.0.1:18080/foreign"):
+                with self.assertRaisesRegex(owner.EnrollmentError, "^verified-redirect-origin$"):
+                    redirects.redirect_request(None, io.BytesIO(), 302, "", {}, url)
+                self.assertFalse(path.exists())
+            callback_url = callback.geturl() + "?state=fixture-state&code=fixture-code"
+            with self.assertRaises(owner.CodeFileDelivered):
+                redirects.redirect_request(None, io.BytesIO(), 302, "", {}, callback_url)
+            self.assertEqual(path.read_text().strip(), callback_url)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
     def test_expired_owner_restarts_the_cli_pkce_challenge_after_verified_issuer_rejection(self):
         issuer = "https://issuer.localhost/realms/bh-operators-dev"
         identity = {"issuer": issuer, "subject": "fixture-owner"}
