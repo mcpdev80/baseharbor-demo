@@ -118,10 +118,16 @@ def parse_page(response):
     return page
 
 
-def open_flow_page(client, request, phase):
+def open_flow_page(client, request, phase, callback=None):
     try:
         return client.open(request, timeout=25)
     except HTTPError as exc:
+        if callback is not None:
+            response_url = urlsplit(exc.geturl())
+            if (response_url.scheme, response_url.netloc, response_url.path) == (
+                callback.scheme, callback.netloc, callback.path
+            ):
+                phase = "operator-callback"
         exc.close()
         raise EnrollmentError(f"{phase}-http-{exc.code}") from exc
     except (URLError, TimeoutError) as exc:
@@ -174,7 +180,7 @@ def complete_web_flow(url, trust, username, password, register):
             fields.update(firstName="Demo", lastName="Fixture", email=username + "@example.invalid",
                           **{"password-confirm": password})
         request = Request(issuer_url(page_url, action), urlencode(fields).encode(), method="POST")
-        with open_flow_page(client, request, "operator-form-submit") as result:
+        with open_flow_page(client, request, "operator-form-submit", callback) as result:
             if b"BaseHarbor login successful" not in result.read():
                 raise EnrollmentError("operator-callback-missing")
     finally:

@@ -124,6 +124,7 @@ run_runtime_case() {
     reference_managed_owner
     "$BAHA" app doctor >"$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
     grep -q '^READY' "$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"
+    reference_managed_owner
     run_consented "$BAHA" app setup destroy --yes >"$ARTIFACT_DIR/config-matrix-$case_id-destroy.txt"
   )
 
