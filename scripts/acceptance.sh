@@ -179,11 +179,19 @@ cleanup() {
     fi
   fi
   skip_full_destroy_cleanup=0
-  if [ "$status" -eq 0 ] \
+  # A failed report may follow a verified terminal Full Destroy. In that case
+  # preserve the report status and avoid reopening authority on the removed Core.
+  terminal_cleanup_eligible=0
+  if [ "$status" -eq 0 ] && [ "${gate_failure_seen:-0}" -eq 0 ]; then
+    terminal_cleanup_eligible=1
+  elif [ "$status" -eq 1 ] && [ "${gate_failure_seen:-0}" -eq 1 ] \
+    && [ "${last_executed_gate:-}" = "full-destroy" ]; then
+    terminal_cleanup_eligible=1
+  fi
+  if [ "$terminal_cleanup_eligible" -eq 1 ] \
     && [ "${last_gate_activity:-}" = "${last_executed_gate:-}" ] \
     && [ "$installation_removed" -eq 1 ] \
     && [ "${last_executed_gate_status:-}" = "PASS" ] \
-    && [ "${gate_failure_seen:-0}" -eq 0 ] \
     && [ -n "${XDG_CONFIG_HOME:-}" ] \
     && [ -n "${XDG_DATA_HOME:-}" ] \
     && [ -n "${BASEHARBOR_TARGET:-}" ] \
