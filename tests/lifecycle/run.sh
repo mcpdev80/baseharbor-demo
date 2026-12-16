@@ -16,9 +16,19 @@ fi
 (
   cd "$DEMO_ROOT"
   "$BAHA" app plan | tee "$ARTIFACT_DIR/plan.txt"
-  run_json plan "$BAHA" app plan -o json
+  reference_managed_owner
+  if ! run_json plan "$BAHA" app plan -o json; then
+    test "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1"
+    jq -e --arg resource "$BASEHARBOR_TARGET/dev" '
+      .contract_version == "v1" and .error.code == "authentication_failed" and
+      .error.cause == "operator_authentication_required" and .error.resource == $resource
+    ' "$ARTIFACT_DIR/plan.stderr.txt" >/dev/null
+    reference_managed_owner
+    run_json plan "$BAHA" app plan -o json
+  fi
   preflight_ok=false
   for attempt in 1 2 3; do
+    reference_managed_owner
     if "$BAHA" app preflight | tee "$ARTIFACT_DIR/preflight.txt"; then
       preflight_ok=true
       break
@@ -26,7 +36,9 @@ fi
     sleep 2
   done
   test "$preflight_ok" = true
+  reference_managed_owner
   "$BAHA" app status | tee "$ARTIFACT_DIR/status.txt"
+  reference_managed_owner
   "$BAHA" app doctor | tee "$ARTIFACT_DIR/doctor.txt"
 )
 

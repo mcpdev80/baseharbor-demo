@@ -46,6 +46,44 @@ import drive  # noqa: E402
 import new_edit  # noqa: E402
 
 
+class ManagedFootprintSessionTests(unittest.TestCase):
+    def test_only_expired_managed_session_restarts_the_read_only_stdio_session(self):
+        footprint = {"target": "demo-docker"}
+        auth = {"isError": True, "structuredContent": {"contract_version": "v1", "error": {
+            "code": "authentication_failed", "cause": "operator_authentication_required",
+        }}}
+        other = {"isError": True, "structuredContent": {"contract_version": "v1", "error": {
+            "code": "authentication_failed", "cause": "unexpected_actor",
+        }}}
+        success = {"structuredContent": footprint}
+        for managed, replies, expected_calls, works in (
+                ("1", [auth, success], 2, True),
+                ("1", [auth, auth], 2, False),
+                ("1", [other], 1, False),
+                ("0", [auth], 1, False)):
+            with self.subTest(managed=managed, replies=replies):
+                sessions = [mock.MagicMock() for _ in replies]
+                for session, reply in zip(sessions, replies):
+                    session.__enter__.return_value.return_value = reply
+                module = SimpleNamespace(mcp_session=mock.Mock(side_effect=sessions),
+                                         assert_edit_denials=mock.Mock())
+                spec = SimpleNamespace(loader=mock.Mock())
+                with mock.patch.dict(os.environ, {"BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER": managed}), \
+                        mock.patch.object(new_edit, "footprint", return_value=footprint), \
+                        mock.patch.object(new_edit, "renew_managed_owner") as renew, \
+                        mock.patch.object(new_edit.importlib.util, "spec_from_file_location", return_value=spec), \
+                        mock.patch.object(new_edit.importlib.util, "module_from_spec", return_value=module):
+                    if works:
+                        self.assertEqual(footprint, new_edit.footprint_parity(Path(".")))
+                        module.assert_edit_denials.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "^native MCP Footprint denied"):
+                            new_edit.footprint_parity(Path("."))
+                        module.assert_edit_denials.assert_not_called()
+                    self.assertEqual(expected_calls, module.mcp_session.call_count)
+                    self.assertEqual(expected_calls, renew.call_count)
+
+
 def write_fake_core(lines, exit_code, delay=0.6, final_delay=None):
     """Create a fake Core whose printed lines are the interactive prompts.
 

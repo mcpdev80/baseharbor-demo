@@ -51,6 +51,9 @@ jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recover
   all(.results[];
     . as $row |
     .status == "REMOVED" or
+    (.status == "PRESERVED" and .resource == "host-CA-untracked" and
+      .target == null and
+      (.detail | test("\\A(/usr/local/share/ca-certificates/baseharbor-[0-9a-f]{16}\\.crt|/etc/pki/ca-trust/source/anchors/baseharbor-[0-9a-f]{16}\\.pem) \\(ownership not verified\\)\\z"))) or
     (.status == "PRESERVED" and .resource == "external recovery file" and
       .target == $target and
       .detail == ($fixture_recovery + "; operator-held recovery material is retained after installation destroy")) or
@@ -61,6 +64,16 @@ jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recover
         .resource == "recovery-file" and .detail == $fixture_recovery))
   )
 ' "$ARTIFACT_DIR/full-destroy.txt" >/dev/null
+
+# An untracked trust anchor is external to the installation. Verify it still
+# exists without changing host trust or overlooking any owned runtime residue.
+while IFS= read -r host_ca; do
+  if [ ! -e "$host_ca" ] && [ ! -L "$host_ca" ]; then
+    printf 'Untracked host CA is missing after full destroy: %s\n' "$host_ca" >&2
+    exit 1
+  fi
+done < <(jq -r '.results[] | select(.resource == "host-CA-untracked") |
+  .detail | sub(" \\(ownership not verified\\)$"; "")' "$ARTIFACT_DIR/full-destroy.txt")
 
 if [ "$fixture_had_recovery" = true ]; then
   if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
