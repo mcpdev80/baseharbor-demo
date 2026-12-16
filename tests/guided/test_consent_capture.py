@@ -33,6 +33,7 @@ Discovered by `python3 -m unittest discover -s tests/guided -p "test_*.py"`.
 """
 import os
 import io
+import importlib.util
 from pathlib import Path
 import sys
 import tempfile
@@ -82,6 +83,22 @@ class ManagedFootprintSessionTests(unittest.TestCase):
                         module.assert_edit_denials.assert_not_called()
                     self.assertEqual(expected_calls, module.mcp_session.call_count)
                     self.assertEqual(expected_calls, renew.call_count)
+
+    def test_native_sql_owns_the_longer_read_only_inventory_budget(self):
+        source = drive.ROOT / "tests/data-capabilities/new_edit.py"
+        spec = importlib.util.spec_from_file_location("demo_native_sql_fixture", source)
+        sql = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(os.environ, {"BASEHARBOR_TEST_RUNTIME": "podman"}):
+            spec.loader.exec_module(sql)
+        preview = b'{"preview":true,"destroyed":false,"resources":[]}'
+        with mock.patch.object(new_edit, "renew_managed_owner"), mock.patch.object(
+            new_edit.subprocess, "check_output", return_value=preview,
+        ) as command:
+            self.assertEqual({}, sql.owned_postgres())
+            self.assertEqual(["platform", "destroy", "--json"], command.call_args.args[0][1:])
+            self.assertEqual(300, command.call_args.kwargs["timeout"])
+            new_edit.cli(drive.ROOT, "app", "footprint", "show", "-o", "json")
+            self.assertEqual(120, command.call_args.kwargs["timeout"])
 
 
 def write_fake_core(lines, exit_code, delay=0.6, final_delay=None):
