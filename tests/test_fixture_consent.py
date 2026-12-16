@@ -77,6 +77,9 @@ class ConsentTests(unittest.TestCase):
         with self.assertRaisesRegex(owner.EnrollmentError, "^authorization-page-http-503$"):
             owner.open_flow_page(client, private_url, "authorization-page")
         callback = owner.urlsplit("http://127.0.0.1:18080/callback")
+        client.open.side_effect = owner.HTTPError(
+            private_url, 503, "internal authorization detail", {}, None,
+        )
         with self.assertRaisesRegex(owner.EnrollmentError, "^operator-form-submit-http-503$"):
             owner.open_flow_page(client, private_url, "operator-form-submit", callback)
         client.open.side_effect = owner.HTTPError(
@@ -87,6 +90,67 @@ class ConsentTests(unittest.TestCase):
         client.open.side_effect = owner.URLError(private_url)
         with self.assertRaisesRegex(owner.EnrollmentError, "^operator-form-submit-unavailable$"):
             owner.open_flow_page(client, private_url, "operator-form-submit")
+
+    def test_managed_reauthentication_restarts_only_a_keycloak_session_error(self):
+        authorization = (
+            "https://issuer.localhost/realms/bh-operators-dev/protocol/openid-connect/auth"
+            "?redirect_uri=http%3A%2F%2F127.0.0.1%3A18080%2Fcallback&state=private-state"
+        )
+        login_page = (
+            b'<form action="/realms/bh-operators-dev/login-actions/authenticate?session_code=old">'
+            b'<input name="username"><input name="password"></form>'
+        )
+        fresh_page = login_page.replace(b"session_code=old", b"session_code=new")
+
+        def response(body):
+            page = io.BytesIO(body)
+            page.url = authorization
+            return page
+
+        def error(url, message):
+            return owner.HTTPError(url, 400, "Private error", {}, io.BytesIO(message))
+
+        for case in ("resume", "exhausted", "unknown", "foreign", "callback", "registration"):
+            with self.subTest(case=case):
+                old_browser, new_browser = mock.Mock(), mock.Mock()
+                old_form = "https://issuer.localhost/realms/bh-operators-dev/login-actions/authenticate"
+                recoverable = b"<p>Restart login cookie not found. Private state</p>"
+                start = response(login_page)
+                if case == "registration":
+                    start = response(b'<a href="/login-actions/registration?tab_id=private">Register</a>')
+                post_error = error(
+                    {
+                        "callback": "http://127.0.0.1:18080/callback",
+                        "foreign": old_form.replace("bh-operators-dev", "other-realm"),
+                    }.get(case, old_form),
+                    b"<p>unclassified private error</p>" if case == "unknown" else recoverable,
+                )
+                old_browser.open.side_effect = (
+                    [start, response(login_page), post_error] if case == "registration" else [start, post_error]
+                )
+                new_browser.open.side_effect = [
+                    response(fresh_page),
+                    error(old_form, recoverable) if case == "exhausted"
+                    else response(b"BaseHarbor login successful"),
+                ]
+                with mock.patch.object(owner, "build_opener", side_effect=[old_browser, new_browser]) as open_browser, \
+                        mock.patch.object(owner.ssl, "create_default_context"):
+                    if case == "resume":
+                        owner.complete_web_flow(authorization, Path("fixture-ca"), "owner", "private-password", False)
+                        self.assertIn("session_code=new", new_browser.open.call_args.args[0].full_url)
+                    else:
+                        reason = {
+                            "exhausted": "operator-form-submit-http-400-keycloak-session",
+                            "unknown": "operator-form-submit-http-400",
+                            "foreign": "operator-form-submit-http-400",
+                            "callback": "operator-callback-http-400",
+                            "registration": "operator-form-submit-http-400",
+                        }[case]
+                        with self.assertRaisesRegex(owner.EnrollmentError, f"^{reason}$"):
+                            owner.complete_web_flow(
+                                authorization, Path("fixture-ca"), "owner", "private-password", case == "registration",
+                            )
+                    self.assertEqual(open_browser.call_count, 2 if case in {"resume", "exhausted"} else 1)
 
     def test_reference_groups_keep_the_managed_operator_and_reenroll_after_reset(self):
         tests = Path(__file__).parent

@@ -68,6 +68,10 @@ class EnrollmentError(RuntimeError):
     """Report a fixed phase without logging terminal output or OAuth values."""
 
 
+class KeycloakSessionError(EnrollmentError):
+    """The issuer asked the browser to start a new authentication session."""
+
+
 def wait_for(master, buffer, pattern, phase, seconds=PROMPT_TIMEOUT):
     limit = time.monotonic() + seconds
     while time.monotonic() < limit:
@@ -118,20 +122,63 @@ def parse_page(response):
     return page
 
 
-def open_flow_page(client, request, phase, callback=None):
+def open_flow_page(client, request, phase, callback=None, *, renew=False):
     try:
         return client.open(request, timeout=25)
     except HTTPError as exc:
-        if callback is not None:
+        with exc:
             response_url = urlsplit(exc.geturl())
-            if (response_url.scheme, response_url.netloc, response_url.path) == (
+            if callback is not None and (response_url.scheme, response_url.netloc, response_url.path) == (
                 callback.scheme, callback.netloc, callback.path
             ):
                 phase = "operator-callback"
-        exc.close()
+            elif renew and exc.code == 400:
+                form = urlsplit(request.full_url)
+                if (response_url.scheme, response_url.netloc, response_url.path) == (
+                    form.scheme, form.netloc, form.path
+                ) and form.path.endswith("/login-actions/authenticate"):
+                    page = exc.read(64 * 1024).lower()
+                    if any(message in page for message in (
+                        b"restart login cookie not found",
+                        b"an error occurred, please login again through your application",
+                        b"login timeout. please sign in again",
+                    )):
+                        raise KeycloakSessionError(f"{phase}-http-400-keycloak-session") from exc
         raise EnrollmentError(f"{phase}-http-{exc.code}") from exc
     except (URLError, TimeoutError) as exc:
         raise EnrollmentError(f"{phase}-unavailable") from exc
+
+
+def submit_web_flow(client, url, origin, callback, username, password, register):
+    def issuer_url(page_url, link):
+        resolved = urljoin(page_url, link)
+        destination = urlsplit(resolved)
+        if (destination.scheme, destination.netloc) != (origin.scheme, origin.netloc):
+            raise EnrollmentError("verified-form-origin")
+        return resolved
+
+    with open_flow_page(client, url, "authorization-page") as login:
+        page = parse_page(login)
+        page_url = login.url
+    if register:
+        link = next((href for href in page.links if "/registrations?" in href or "/registration?" in href), None)
+        if link is None:
+            raise EnrollmentError("registration-link")
+        with open_flow_page(client, issuer_url(page_url, link), "registration-page") as registration:
+            page = parse_page(registration)
+            page_url = registration.url
+    form = next(((action, data) for action, data in page.forms if "password" in data), None)
+    if form is None:
+        raise EnrollmentError("operator-login-form")
+    action, fields = form
+    fields.update(username=username, password=password)
+    if register:
+        fields.update(firstName="Demo", lastName="Fixture", email=username + "@example.invalid",
+                      **{"password-confirm": password})
+    request = Request(issuer_url(page_url, action), urlencode(fields).encode(), method="POST")
+    with open_flow_page(client, request, "operator-form-submit", callback, renew=not register) as result:
+        if b"BaseHarbor login successful" not in result.read():
+            raise EnrollmentError("operator-callback-missing")
 
 
 def complete_web_flow(url, trust, username, password, register):
@@ -149,40 +196,20 @@ def complete_web_flow(url, trust, username, password, register):
 
     socket.getaddrinfo = resolve_fixture_host
     try:
-        client = build_opener(
-            ProxyHandler({}), HTTPCookieProcessor(CookieJar()), LocalRedirects(origin, callback),
-            HTTPSHandler(context=ssl.create_default_context(cafile=str(trust))),
-        )
-
-        def issuer_url(page_url, link):
-            resolved = urljoin(page_url, link)
-            destination = urlsplit(resolved)
-            if (destination.scheme, destination.netloc) != (origin.scheme, origin.netloc):
-                raise EnrollmentError("verified-form-origin")
-            return resolved
-
-        with open_flow_page(client, url, "authorization-page") as login:
-            page = parse_page(login)
-            page_url = login.url
-        if register:
-            link = next((href for href in page.links if "/registrations?" in href or "/registration?" in href), None)
-            if link is None:
-                raise EnrollmentError("registration-link")
-            with open_flow_page(client, issuer_url(page_url, link), "registration-page") as registration:
-                page = parse_page(registration)
-                page_url = registration.url
-        form = next(((action, data) for action, data in page.forms if "password" in data), None)
-        if form is None:
-            raise EnrollmentError("operator-login-form")
-        action, fields = form
-        fields.update(username=username, password=password)
-        if register:
-            fields.update(firstName="Demo", lastName="Fixture", email=username + "@example.invalid",
-                          **{"password-confirm": password})
-        request = Request(issuer_url(page_url, action), urlencode(fields).encode(), method="POST")
-        with open_flow_page(client, request, "operator-form-submit", callback) as result:
-            if b"BaseHarbor login successful" not in result.read():
-                raise EnrollmentError("operator-callback-missing")
+        tls = ssl.create_default_context(cafile=str(trust))
+        for attempt in range(2):
+            client = build_opener(
+                ProxyHandler({}), HTTPCookieProcessor(CookieJar()), LocalRedirects(origin, callback),
+                HTTPSHandler(context=tls),
+            )
+            try:
+                submit_web_flow(client, url, origin, callback, username, password, register)
+            except KeycloakSessionError:
+                if attempt:
+                    raise
+                print("Restarting the managed Demo browser session after a Keycloak session error", flush=True)
+            else:
+                return
     finally:
         socket.getaddrinfo = resolve
 
