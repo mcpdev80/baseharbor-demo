@@ -32,7 +32,7 @@ class ConsentTests(unittest.TestCase):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "tests").mkdir()
-                compose = "services:\n  demo-app:\n    restart: unless-stopped\n  postgres:\n"
+                compose = (test.parents[2] / "compose.yaml").read_text()
                 (root / "compose.yaml").write_text(compose)
                 (root / "tests/lib.sh").write_text(
                     'section() { :; }\n'
@@ -42,7 +42,8 @@ class ConsentTests(unittest.TestCase):
                 binary.write_text(
                     '#!/bin/sh\n'
                     'case "$2" in\n'
-                    '  preflight) echo preflight >>"$ARTIFACT_DIR/trace"; echo "$REASON" >&2; exit 1;;\n'
+                    '  preflight) echo preflight >>"$ARTIFACT_DIR/trace"; '
+                    'grep -q -x "    privileged: true" compose.yaml || exit 43; echo "$REASON" >&2; exit 1;;\n'
                     '  exec) echo exec >>"$ARTIFACT_DIR/trace"; exit 42;;\n'
                     'esac\n')
                 binary.chmod(0o700)

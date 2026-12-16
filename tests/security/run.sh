@@ -12,8 +12,10 @@ python3 - "$DEMO_ROOT/compose.yaml" <<'PY'
 from pathlib import Path
 p = Path(__import__("sys").argv[1])
 s = p.read_text()
-s = s.replace("    restart: unless-stopped\n\n  postgres:", "    restart: unless-stopped\n    privileged: true\n\n  postgres:", 1)
-p.write_text(s)
+workload = "  demo-app:\n"
+if s.count(workload) != 1:
+    raise SystemExit("Expected exactly one demo-app service for the privileged workload probe")
+p.write_text(s.replace(workload, workload + "    privileged: true\n", 1))
 PY
 
 set +e
