@@ -15,7 +15,7 @@ fi
 
 (
   cd "$DEMO_ROOT"
-  "$BAHA" app plan | tee "$ARTIFACT_DIR/plan.txt"
+  "$BAHA" app plan | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/plan.txt"
   reference_managed_owner
   if ! run_json plan "$BAHA" app plan -o json; then
     test "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1"
@@ -29,7 +29,7 @@ fi
   preflight_ok=false
   for attempt in 1 2 3; do
     reference_managed_owner
-    if "$BAHA" app preflight | tee "$ARTIFACT_DIR/preflight.txt"; then
+    if "$BAHA" app preflight | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/preflight.txt"; then
       preflight_ok=true
       break
     fi
@@ -37,9 +37,9 @@ fi
   done
   test "$preflight_ok" = true
   reference_managed_owner
-  "$BAHA" app status | tee "$ARTIFACT_DIR/status.txt"
+  "$BAHA" app status | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/status.txt"
   reference_managed_owner
-  "$BAHA" app doctor | tee "$ARTIFACT_DIR/doctor.txt"
+  "$BAHA" app doctor | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/doctor.txt"
 )
 
 grep -q '^READY' "$ARTIFACT_DIR/doctor.txt"
@@ -50,9 +50,9 @@ pass "Plan / Preflight / Status / Doctor" "advanced read-only diagnostics remain
 (
   cd "$DEMO_ROOT"
   run_consented "$BAHA" app down
-  run_consented "$BAHA" app up | tee "$ARTIFACT_DIR/up-after-down.txt"
+  run_consented "$BAHA" app up | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/up-after-down.txt"
   reference_managed_owner
-  "$BAHA" app doctor | tee "$ARTIFACT_DIR/doctor-after-resume.txt"
+  "$BAHA" app doctor | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/doctor-after-resume.txt"
 )
 grep -q '^READY' "$ARTIFACT_DIR/doctor-after-resume.txt"
 pass "Down / Up" "recommended repository command resumes persistent runtime"

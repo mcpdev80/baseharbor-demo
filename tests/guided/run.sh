@@ -33,7 +33,7 @@ echo "[phase] guided: destroy previous acceptance runtime before pristine init"
   cd "$DEMO_ROOT"
   reference_managed_owner
   run_consented "$BAHA" platform destroy --yes
-) | tee "$ARTIFACT_DIR/guided-pristine-cleanup.txt"
+) | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/guided-pristine-cleanup.txt"
 test ! -e "$XDG_CONFIG_HOME/baseharbor"
 test ! -e "$XDG_DATA_HOME/baseharbor"
 # Recovery files are operator-held and intentionally survive full destroy.
@@ -113,9 +113,9 @@ read_guided_state() {
 (
   cd "$DEMO_ROOT"
   echo "[phase] guided status: collect application readiness"
-  read_guided_state app status --verbose | tee "$ARTIFACT_DIR/guided-status.txt"
+  read_guided_state app status --verbose | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/guided-status.txt"
   echo "[phase] guided doctor: verify provider and workload health"
-  read_guided_state app doctor | tee "$ARTIFACT_DIR/guided-doctor.txt"
+  read_guided_state app doctor | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/guided-doctor.txt"
 )
 
 grep -q '^READY' "$ARTIFACT_DIR/guided-doctor.txt"
