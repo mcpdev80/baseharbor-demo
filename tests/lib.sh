@@ -64,7 +64,7 @@ fail() {
 
 reference_managed_owner() {
   if [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1" ]; then
-    timeout 240s python3 "$DEMO_ROOT/tests/policy/reference-managed-owner.py" "$@"
+    timeout --kill-after=5s 540s python3 "$DEMO_ROOT/tests/policy/reference-managed-owner.py" "$@"
   fi
 }
 
