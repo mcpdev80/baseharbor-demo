@@ -160,6 +160,27 @@ def flow_ready(core_path, exit_code, timeout=30):
 
 
 class ConsentCaptureRegression(unittest.TestCase):
+    def test_full_guided_up_has_time_to_finish_active_convergence(self):
+        digest = "a" * 64
+        documented_abort = f"Re-run with --confirm-candidate {digest} to acknowledge this exact submission.\n"
+        cases = (
+            (drive.BAHA, "0", 900),
+            (drive.BAHA, "1", 600),
+            ("synthetic-core", "0", 600),
+        )
+        for binary, atomic, expected_timeout in cases:
+            with self.subTest(binary=binary, atomic=atomic), mock.patch.dict(
+                os.environ, {"DEMO_ATOMIC_GATE": atomic}
+            ), mock.patch.object(
+                drive, "run_tty", side_effect=[(1, documented_abort), 0]
+            ) as tty, mock.patch.object(drive, "binary_supports_confirm_candidate", return_value=True):
+                result = drive.run_guided_consent_flow(binary, [])
+                self.assertEqual(result["outcome"], "second_up")
+                self.assertEqual(
+                    [(call.kwargs["timeout"], call.kwargs["no_output_timeout"]) for call in tty.call_args_list],
+                    [(expected_timeout, 120), (expected_timeout, 120)],
+                )
+
     def test_native_cli_rechecks_the_managed_owner_only_in_the_stock_journey(self):
         project = Path("fixture-project")
         managed = {"BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER": "1"}
