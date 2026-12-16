@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # Proves that the owned-container preview/verification in
 # failure-runtime-diagnostics.sh captures its owner inventory from Core's
-# non-mutating `destroy --all --json` snapshot BEFORE the real
-# `destroy --all --yes` consumes the containers, and that owned containers
+# non-mutating `platform destroy --json` snapshot BEFORE the real
+# `platform destroy --yes` consumes the containers, and that owned containers
 # auto-collected by the daemon are accounted (preparation==0) rather than a
 # preparation=1 failure.
 
@@ -97,7 +97,7 @@ diag_status=${diag_status:-0}
 destroy_consumed=0
 [ -f "$tmp/destroy_consumed.txt" ] && destroy_consumed="$(cat "$tmp/destroy_consumed.txt")"
 
-# The real `destroy --all --yes` has not run yet at this point; its count is 0.
+# The real `platform destroy --yes` has not run yet at this point; its count is 0.
 if [ "$destroy_consumed" -eq 0 ]; then
   pass "cleanup-provenance: destroy not yet consumed before snapshot (order holds)"
 else
@@ -132,7 +132,7 @@ fi
 # projB x1). The real teardown must consume exactly that pre-measured count.
 before_count=3
 # Run the real teardown; the mock records the consumed count.
-"$BAHA" destroy --all --yes >/dev/null 2>&1 || true
+"$BAHA" platform destroy --yes >/dev/null 2>&1 || true
 destroy_final=0
 [ -f "$tmp/destroy_consumed.txt" ] && destroy_final="$(cat "$tmp/destroy_consumed.txt")"
 if [ "$destroy_final" -eq "$before_count" ]; then

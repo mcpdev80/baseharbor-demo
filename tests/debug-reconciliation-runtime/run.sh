@@ -19,11 +19,11 @@ bash "$DEMO_ROOT/scripts/install-baseharbor.sh" >"$ARTIFACT_DIR/install.txt" 2>&
 BAHA="$BASEHARBOR_INSTALL_DIR/baha"
 export BAHA
 
-"$BAHA" target create "$BASEHARBOR_TARGET" --provider "$BASEHARBOR_TEST_RUNTIME" --access "local-$BASEHARBOR_TEST_RUNTIME" --reference local --scope default --default >/dev/null
+"$BAHA" target new "$BASEHARBOR_TARGET" --runtime-provider "$BASEHARBOR_TEST_RUNTIME" --access "local-$BASEHARBOR_TEST_RUNTIME" --reference local --scope default --default >/dev/null
 
 cleanup() {
   set +e
-  timeout 60s "$BAHA" destroy --all --yes >/dev/null 2>&1 || true
+  timeout 60s "$BAHA" platform destroy --yes >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -50,9 +50,9 @@ source "$DEMO_ROOT/tests/lib.sh"
 
 (
   cd "$DEMO_ROOT"
-  "$BAHA" app init --tls local --yes >"$ARTIFACT_DIR/init.txt" 2>&1
-  timeout 240s "$BAHA" --verbose up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
-  timeout 120s "$BAHA" app apply >"$ARTIFACT_DIR/noop.txt" 2>&1
+  "$BAHA" app setup init --tls local --yes >"$ARTIFACT_DIR/init.txt" 2>&1
+  timeout 240s "$BAHA" --verbose app up --yes >"$ARTIFACT_DIR/up.txt" 2>&1
+  timeout 120s "$BAHA" app up >"$ARTIFACT_DIR/noop.txt" 2>&1
 )
 
 target_slug="${BASEHARBOR_TARGET//./-}"
@@ -61,7 +61,7 @@ remove_managed_service_for_reconcile debug-app "$project"
 
 (
   cd "$DEMO_ROOT"
-  timeout 180s "$BAHA" app apply >"$ARTIFACT_DIR/recreate.txt" 2>&1
+  timeout 180s "$BAHA" app up >"$ARTIFACT_DIR/recreate.txt" 2>&1
   timeout 120s "$BAHA" app doctor >"$ARTIFACT_DIR/doctor.txt" 2>&1
 )
 grep -q '^READY' "$ARTIFACT_DIR/doctor.txt"

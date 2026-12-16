@@ -8,7 +8,6 @@ import subprocess
 import sys
 import struct
 import termios
-import tempfile
 import time
 from pathlib import Path
 
@@ -34,46 +33,20 @@ class Rule:
         return self.response
 
 def binary_supports_confirm_candidate(argv):
-    """Feature detection: does the Core 'up' binary expose --confirm-candidate?
-
-    Backward-compat guard: pinned Core that predates the candidate-consent
-    surface has no such flag and fails with 'unknown option --confirm-candidate';
-    a re-run with the flag would crash there, so we must never supply it for
-    such a binary. We probe behaviorally rather than by --help, because the
-    flag is parsed manually and is intentionally absent from the usage listing.
-
-    Fail-closed by design (review-128a finding 2): support is only *affirmed*
-    on a positive, unambiguous signal — the literal `unknown option
-    --confirm-candidate` rejection string being ABSENT, i.e. the binary parsed
-    the flag and proceeded past it. Every other probe outcome (missing/broken
-    binary, timeout, an early/unknown error message, a non-zero exit) is treated
-    as an inconclusive probe and never re-run `up` with the flag. The probe
-    deliberately omits the digest and invokes the actual `up` subcommand, so a
-    supported parser returns its specific "requires DIGEST" usage error before
-    any application lifecycle or provider mutation can run. A timeout is NOT
-    evidence of support — a missing or hanging binary times out equally.
-    """
-    probe_dir = None
+    """Check that canonical app up advertises the exact consent option."""
     try:
-        probe_dir = tempfile.mkdtemp(prefix="confirm-candidate-probe-")
         proc = subprocess.run(
-            [*argv, "up", "--confirm-candidate"],
-            cwd=probe_dir,
+            [*argv, "--help"],
             capture_output=True,
             text=True,
             timeout=20,
         )
-        output = (proc.stdout + proc.stderr).replace("\r", "")
     except (OSError, subprocess.TimeoutExpired):
-        # Missing/broken binary, permission error, or a hang. None of these is a
-        # positive support signal: fail closed, do not re-run with the flag.
         return False
-    # Positive, unambiguous signal: the parser recognized the option and
-    # rejected the missing value before entering any lifecycle operation.
-    return (
-        proc.returncode != 0
-        and "--confirm-candidate requires DIGEST" in output
-        and "unknown option --confirm-candidate" not in output
+
+    usage_line = r"^\s*baha app up\b[^\r\n]*\[--confirm-candidate <digest>\]"
+    return proc.returncode == 0 and not proc.stderr.strip() and bool(
+        re.search(usage_line, ANSI_ESCAPE.sub("", proc.stdout), re.M)
     )
 
 
@@ -205,67 +178,6 @@ ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 # hidden by trimming the matcher window.
 MAX_CAPTURE_BYTES = 4 * 1024 * 1024
 
-# Labels the Core prints when it asks the operator to acknowledge displayed
-# consequences, as the core renders them today (baseharbor
-# cmd/baha/provider_change_confirmation.go, post core #1696):
-#   * "Confirm the displayed provider changes" - the hardcoded single-confirmation
-#     non-destructive stage label, now printed WITH the "Warning: " lead whenever
-#     the plan carries an attention marker (providerImpactAttentionLead);
-#   * the two-stage and destructive labels come from
-#     internal/application/provider_change_consent.go ProviderImpactConsentCatalog
-#     and carry the lead INSIDE their value, so they are stored here WITH it.
-#     For those two the core prints the catalog value verbatim and prepends
-#     nothing, so their lead is fixed, not optional;
-#   * the apply-stage labels are hardcoded and get the lead prepended.
-# The lead is a PRESENTATION MARKER ONLY: the gate keys on plan.Attention != ""
-# (core PR #1696 / card 0428-126), so an acknowledging stage may print with or
-# without it and consent semantics do not move. The matcher tracks the core rule
-# - one rule per stage, no per-spelling alternation, no second interpretation -
-# and treats a missing lead as the same stage it treats a present one.
-ACKNOWLEDGE_LABELS = (
-    "Confirm the displayed provider changes",
-    "Warning: confirm the displayed outcome without a working alternative",
-    "Warning: confirm the displayed changes and permanent data deletion",
-)
-
-# The prose lead the core renders for a set attention marker. "Achtung:" was the
-# pre-#1663 German prose and is RETIRED: no shipped core prints it any more
-# (internal/application/provider_change_plan.go sets the value "Warning"), so it
-# must not appear as a matcher alternative - only as a negative guard.
-ATTENTION_MARKER = "Warning:"
-ATTENTION_LEAD = ATTENTION_MARKER + " "
-RETIRED_ATTENTION_MARKER = "Achtung:"
-
-# Stage labels whose lead the core PREPENDS, i.e. the lead appears or disappears
-# with the attention marker and the rest of the label never changes.
-# ProviderImpactConsentCatalog labels are emitted verbatim, so they are absent.
-CORE_PREPENDED_LEAD_LABELS = frozenset({"Confirm the displayed provider changes"})
-
-
-def stage_pattern(label):
-    """Regex body for one core acknowledgement label, lead optional when the core prepends it."""
-    if label in CORE_PREPENDED_LEAD_LABELS:
-        return r"(?:" + re.escape(ATTENTION_LEAD) + ")?" + re.escape(label)
-    return re.escape(label)
-
-
-def provider_impact_acknowledgement_pattern(stage, total, labels=ACKNOWLEDGE_LABELS):
-    """Regex for one Core consequence-acknowledgement stage."""
-    return (r"(?:" + "|".join(stage_pattern(label) for label in labels) + r")"
-            + rf" \({stage}/{total}, plan [0-9a-f]{{64}}\)\? \[y/N\]:\s*$")
-
-
-def provider_impact_apply_pattern():
-    """Regex for the Core apply-stage confirmation, whose lead the core prepends.
-
-    Both shipped labels are hardcoded in the core (readProviderApplyAcknowledgement):
-    "Apply these changes?" and, for a destructive plan, "Apply these changes and
-    permanently delete the listed data?".
-    """
-    return (r"(?:" + re.escape(ATTENTION_LEAD) + r")?Apply these changes"
-            r"(?: and permanently delete the listed data)?\? \[y/N\]:?\s*$")
-
-
 def root_workload_source_response(match, text):
     clean = ANSI_ESCAPE.sub("", text)
     candidates = re.findall(
@@ -319,6 +231,14 @@ def capability_selection_response(match, text):
     keys.append("\n")
     return keys
 
+def renew_managed_owner(cwd, env, *, refresh=False):
+    if env.get("BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER") == "1":
+        command = [sys.executable, str(ROOT / "tests/policy/reference-managed-owner.py")]
+        if refresh:
+            command.append("--refresh")
+        subprocess.run(command, cwd=cwd, env=env, check=True, timeout=120)
+
+
 def run_tty(name, argv, rules, env=None, timeout=900, no_output_timeout=None,
             cwd=None, expected_returncodes=(0,), capture=False):
     """Run a single PTY-driven process.
@@ -332,6 +252,8 @@ def run_tty(name, argv, rules, env=None, timeout=900, no_output_timeout=None,
     merged_env = os.environ.copy()
     if env:
         merged_env.update(env)
+    if argv[0] == BAHA:
+        renew_managed_owner(cwd or ROOT, merged_env)
 
     master, slave = pty.openpty()
     # Bubble Tea requires an actual terminal size; an uninitialized PTY can
@@ -540,7 +462,8 @@ init_rules = [
     Rule(r"Valkey / Redis cache instances \(comma-separated\) \[[^\]]+\]:\s*$", "\n", optional=True),
     Rule(r"Durable Valkey / Redis instances \(comma-separated\) \[[^\]]+\]:\s*$", "\n", optional=True),
     Rule(r"MongoDB-compatible document database instances \(comma-separated\) \[[^\]]+\]:\s*$", "\n", optional=True),
-    Rule(r"Messaging queue instances \(comma-separated\) \[[^\]]+\]:\s*$", "\n", optional=True),
+    Rule(r"Messaging queue instances \(comma-separated\)( \[[^\]]+\])?:\s*$",
+         callback=lambda match, _: "\n" if match.group(1) else "default\n", optional=True),
     Rule(r"Messaging pub/sub instances \(comma-separated\) \[[^\]]+\]:\s*$", "\n", optional=True),
     Rule(r"Messaging stream instances \(comma-separated\) \[[^\]]+\]:\s*$", "\n", optional=True),
     Rule(r"S3 buckets instances \(comma-separated\) \[[^\]]+\]:\s*$", "uploads\n", optional=True),
@@ -565,14 +488,8 @@ init_rules = [
 up_rules = [
     Rule(r"Is this installation running on a machine where you write code\?.*?Choice \[1\]:\s*$", "1\n", optional=True),
     Rule(r"Set them up now\? \[Y/n\]\s*$", "y\n", optional=True),
-    # The core prints the attention marker as a prose "Warning: " lead in every
-    # acknowledging stage (baseharbor cmd/baha/provider_change_confirmation.go,
-    # providerImpactAttentionLead, core PR #1696 / card 0428-126) and keeps the
-    # plain label when no marker is set. One rule, marker optional: the whole
-    # catalog of consequence-acknowledgement labels is generated from
-    # ACKNOWLEDGE_LABELS so the demo never carries a second interpretation.
-    Rule(provider_impact_acknowledgement_pattern(1, "[12]"), "yes\n", repeat=True, optional=True),
-    Rule(provider_impact_acknowledgement_pattern(2, "2"), "yes\n", repeat=True, optional=True),
+    Rule(r"(?:Confirm the displayed provider changes|Achtung: confirm the displayed outcome without a working alternative|Warning: confirm the displayed outcome without a working alternative) \(1/[12], plan [0-9a-f]{64}\)\? \[y/N\]:\s*$", "yes\n", repeat=True, optional=True),
+    Rule(r"(?:Achtung: confirm the displayed outcome without a working alternative|Warning: confirm the displayed outcome without a working alternative) \(2/2, plan [0-9a-f]{64}\)\? \[y/N\]:\s*$", "yes\n", repeat=True, optional=True),
     Rule(r"TLS:.*?3\. Local development certificate.*?>\s*$", "3\n", optional=True),
     Rule(r"PostgreSQL host port \[\d+\]:\s*$", "\n", optional=True),
     Rule(r"OpenBao host port \[\d+\]:\s*$", "\n", optional=True),
@@ -584,7 +501,7 @@ up_rules = [
     Rule(r"APP_SECRET value again:\s*$", "acceptance-secret-value\n", optional=True),
     # The fresh-reference journey presents one combined provider impact plan
     # before it can continue into the exact candidate-consent flow.
-    Rule(provider_impact_apply_pattern(), "y\n", optional=True),
+    Rule(r"Apply these changes\? \[y/N\]:?\s*$", "y\n", optional=True),
     Rule(r"Install the BaseHarbor CA into the host trust store\? \[y/N\]:\s*$", "n\n", optional=True),
     # Mandatory READY-abschluss-marker: the guided `up` MUST reach the Core's
     # documented READY completion line. This is the ONLY permitted clean
@@ -594,7 +511,7 @@ up_rules = [
     Rule(r"READY\s+application and requested infrastructure verified\s*$", "", repeat=False, optional=False),
 ]
 
-def run_guided_consent_flow(argv, rules):
+def run_guided_consent_flow(binary, rules):
     """Drive the real production guided candidate-consent flow.
 
     This is the single production decision path: the first ``up`` run in capture
@@ -607,8 +524,8 @@ def run_guided_consent_flow(argv, rules):
 
     The test imports this module and calls THIS function with fake cores so the
     four counter-probes and both success paths are measured against the production
-    path itself, not against a test-local copy of ``up_rules``. ``argv`` is the
-    process argument vector (e.g. ``[BAHA, "--verbose", "up"]``); ``rules`` is the
+    path itself, not against a test-local copy of ``up_rules``. ``binary`` is the
+    path to the candidate executable. ``rules`` is the
     production set ``drive.up_rules`` (imported, not copied).
 
     Returns a dict with the terminal outcome keys used by the test:
@@ -621,7 +538,11 @@ def run_guided_consent_flow(argv, rules):
         a foreign error never reaches a second run is enforced by this path.
     Raises RuntimeError on a fail-closed abort.
     """
-    argv = list(argv)
+    argv = [binary, "--verbose", "app", "up"]
+    # The full reference can provision every provider on a cold engine.
+    # Keep the separate silent-process watchdog for both fixture modes.
+    full_reference = binary == BAHA and os.environ.get("DEMO_ATOMIC_GATE") != "1"
+    convergence_timeout = 900 if full_reference else 600
     # Rule objects are stateful within one PTY session. This flow performs two
     # separate `up` processes when candidate consent is required, so each
     # process must be allowed to answer its own prompts independently.
@@ -629,9 +550,9 @@ def run_guided_consent_flow(argv, rules):
         rule.used = 0
     first_rc, first_buffer = run_tty(
         "guided-up",
-        [*argv[:1], "--verbose", "up"],
+        argv,
         rules,
-        timeout=600,
+        timeout=convergence_timeout,
         no_output_timeout=120,
         capture=True,
     )
@@ -705,12 +626,12 @@ def run_guided_consent_flow(argv, rules):
         # submission; a supported binary reaches READY here.
         for rule in rules:
             rule.used = 0
-        second_argv = [*argv[:1], "--verbose", "up", "--confirm-candidate", confirm_hash]
+        second_argv = [*argv, "--confirm-candidate", confirm_hash]
         second_rc = run_tty(
             "guided-up-consented",
             second_argv,
             rules,
-            timeout=600,
+            timeout=convergence_timeout,
             no_output_timeout=120,
         )
         return {
@@ -734,9 +655,9 @@ def run_guided_consent_flow(argv, rules):
 
 if __name__ == "__main__":
     print("[phase] guided init: interactive capability selection", flush=True)
-    run_tty("guided-init", [BAHA, "init"], init_rules, no_output_timeout=120)
+    run_tty("guided-init", [BAHA, "app", "setup", "init"], init_rules, no_output_timeout=120)
 
-    result = run_guided_consent_flow([BAHA], up_rules)
+    result = run_guided_consent_flow(BAHA, up_rules)
     if result["outcome"] == "abort":
         reason = (
             f"hash={result.get('consent_hash_captured', False)}, "

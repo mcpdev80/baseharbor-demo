@@ -21,14 +21,15 @@ trap 'policy_unexpected_err "$LINENO" "$BASH_COMMAND"' ERR
 
 source "$DEMO_ROOT/tests/lib.sh"
 
-# CI policy acceptance uses a disposable Keycloak X.509 identity for its
-# operator login. Local runs retain the existing development/login behavior.
+# The reference journey keeps the managed owner. Standalone CI exercises a
+# separate disposable Keycloak X.509 identity.
 policy_environment=dev
-if [ -n "${CI:-}" ]; then
+if [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1" ]; then
+  reference_managed_owner
+elif [ -n "${CI:-}" ]; then
   source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
   trap operator_test_idp_cleanup EXIT
-  operator_test_idp_setup
-  policy_environment=test
+  operator_test_idp_setup "$policy_environment"
 fi
 
 section "Environment and policy"
@@ -56,11 +57,11 @@ name: local-dev
 TARGET
 (
   cd "$DEMO_ROOT"
-  "$BAHA" config organization set --source local --location "$policy_org" --environment "$policy_environment" -o json \
+  "$BAHA" platform organization set --source local --location "$policy_org" --environment "$policy_environment" -o json \
     > "$ARTIFACT_DIR/policy-organization-active.json"
-  "$BAHA" policy explain -e "$policy_environment" | tee "$ARTIFACT_DIR/policy-explain.txt"
-  "$BAHA" policy check -e "$policy_environment" | tee "$ARTIFACT_DIR/policy-check.txt"
-  if run_json policy-check "$BAHA" policy check -e "$policy_environment" -o json; then
+  "$BAHA" app policy explain -e "$policy_environment" | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/policy-explain.txt"
+  "$BAHA" app policy check -e "$policy_environment" | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/policy-check.txt"
+  if run_json policy-check "$BAHA" app policy check -e "$policy_environment" -o json; then
     :
   else
     exit $?
@@ -72,7 +73,7 @@ before="$(sha256sum "$DEMO_ROOT/baseharbor.yaml" | awk '{print $1}')"
 policy_result="$ARTIFACT_DIR/policy-${policy_environment}.json"
 (
   cd "$DEMO_ROOT"
-  "$BAHA" policy check -e "$policy_environment" -o json > "$policy_result"
+  "$BAHA" app policy check -e "$policy_environment" -o json > "$policy_result"
 )
 after="$(sha256sum "$DEMO_ROOT/baseharbor.yaml" | awk '{print $1}')"
 if [[ "$before" != "$after" ]]; then

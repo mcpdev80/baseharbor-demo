@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,34 @@ OWN = 'a' * 64
 FOREIGN = 'b' * 64
 CONFLICT = 'c' * 64
 UNLISTED = 'd' * 64
+
+
+class FullDestroyReceiptTests(unittest.TestCase):
+    def test_only_canonical_untracked_host_ca_is_allowed_to_remain(self):
+        source = (ROOT / 'tests/full-destroy/run.sh').read_text()
+        receipt_check = source.split('jq -e --arg target', 1)[1]
+        receipt_check = receipt_check.split("'\n", 1)[1].split("\n' ", 1)[0]
+        anchor = '/usr/local/share/ca-certificates/baseharbor-3363a99a89c3a822.crt'
+        preserved = {'status': 'PRESERVED', 'resource': 'host-CA-untracked',
+                     'detail': anchor + ' (ownership not verified)'}
+        for expected, row in (
+                (True, preserved),
+                (True, dict(preserved, detail='/etc/pki/ca-trust/source/anchors/baseharbor-3363a99a89c3a822.pem (ownership not verified)')),
+                (False, dict(preserved, resource='host-CA')),
+                (False, dict(preserved, target='fixture')),
+                (False, dict(preserved, detail='/tmp/baseharbor-3363a99a89c3a822.crt (ownership not verified)')),
+                (False, dict(preserved, detail=preserved['detail'] + '\nextra')),
+                (False, dict(preserved, status='SKIPPED'))):
+            with self.subTest(row=row):
+                result = subprocess.run(
+                    ['jq', '-e', '--arg', 'target', 'fixture',
+                     '--arg', 'fixture_recovery', '', '--arg', 'recovery_contract', 'preserve',
+                     '--argjson', 'fixture_had_recovery', 'false', receipt_check],
+                    input=json.dumps({'destroyed': True, 'all': True, 'preview': False,
+                                      'results': [{'status': 'REMOVED', 'resource': 'xdg-data'}, row]}),
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(0 if expected else 1, result.returncode, result.stderr)
 
 FAKE = r'''#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys, time
@@ -25,7 +55,7 @@ if pathlib.Path(sys.argv[0]).name=='baha':
  if '--yes' in args:
   print('cleanup original failure',file=sys.stderr) if s.get('destroy_error') else None
   sys.exit(s.get('destroy_error',0))
- if args[:1]==['destroy']:
+ if args==['platform', 'destroy', '--json']:
   time.sleep(s.get('preview_delay', 0))
   if s.get('preview_hang'):
    child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'])
@@ -33,7 +63,7 @@ if pathlib.Path(sys.argv[0]).name=='baha':
    time.sleep(120)
   if s.get('preview_error'):
    print('x509 unavailable token=private-token',file=sys.stderr)
-   sys.exit(3)
+   sys.exit(s.get('preview_error'))
   print(json.dumps(s['preview']))
  else: print(json.dumps({'status':'unavailable','error':'original diagnostic'}))
  sys.exit(0)
@@ -43,11 +73,21 @@ if args[:1]==['ps']:
  for row in s['rows']:
   print('\t'.join(row))
  sys.exit(0)
+if args[:1]==['exec']:
+ if s.get('probe_error'):
+  print('private raw probe failure',file=sys.stderr)
+  sys.exit(s['probe_error'])
+ sys.stdout.write(s.get('probe_stdout', 'uid=100\ngid=1000\n'))
+ sys.exit(s.get('probe_returncode', 0))
 identity=args[-1]
 if identity not in s['containers']: sys.exit(5)
 if args[:1]==['inspect']:
  if s.get('inspect_error'): sys.exit(6)
- print(json.dumps(s['containers'][identity]))
+ if len(args)>2 and args[1]=='--format' and '.ImageDigest' in args[2]:
+  print(json.dumps([s['containers'][identity], s['image_id'],
+                    s['image_digest'], s['configured_user'],
+                    s.get('mounts', []), s.get('userns_mode', '')]))
+ else: print(json.dumps(s['containers'][identity]))
 elif args[:1]==['logs']:
  print('database readiness failed; token=private-token')
  print('Authorization: Bearer private-auth',file=sys.stderr)
@@ -103,9 +143,9 @@ class OwnedRuntimeTests(unittest.TestCase):
     def save(self):
         self.state_file.write_text(json.dumps(self.state))
 
-    def invoke(self, mode='diagnostics', timeout=10):
+    def invoke(self, mode='diagnostics', timeout=10, gate='test'):
         self.save()
-        return subprocess.run(['bash', str(ROOT / 'scripts/failure-runtime-diagnostics.sh'), 'test', mode],
+        return subprocess.run(['bash', str(ROOT / 'scripts/failure-runtime-diagnostics.sh'), gate, mode],
                               env=self.env, capture_output=True, text=True, timeout=timeout)
 
     def recorded(self):
@@ -113,6 +153,204 @@ class OwnedRuntimeTests(unittest.TestCase):
 
     def native_actions(self):
         return [row['args'] for row in self.recorded() if row['program'] in ('docker', 'podman')]
+
+    def select_openbao_member(self, *, runtime='podman', service='openbao-member-1'):
+        identity = 'e' * 64
+        name = self.project + '-' + service
+        self.env['BASEHARBOR_TEST_RUNTIME'] = runtime
+        self.state['preview']['resources'] = [{
+            'target': self.target, 'project': self.project,
+            'kind': 'container', 'name': name}]
+        self.state['rows'] = [[identity, name, self.project, self.project,
+                               service, service]]
+        self.state['containers'] = {identity: {'Paused': False, 'Running': True}}
+        self.state['image_id'] = '8b664b4dd46db74a327e373f7b9581e39a1447b7d788b9b69f664896683c14d5'
+        self.state['image_digest'] = 'sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf'
+        self.state['configured_user'] = 'openbao'
+        self.state['mounts'] = [{'Destination': '/run/baseharbor/openbao/openbao.hcl',
+                                 'Source': '/private/host/path/openbao.hcl'}]
+        self.state['userns_mode'] = 'keep-id'
+        return identity
+
+    def enable_full_destroy_probe_context(self):
+        self.env.update({
+            'CI': 'true',
+            'DEMO_ATOMIC_GATE': '1',
+            'GATE': 'full-destroy',
+            'BASEHARBOR_DEMO_OPERATOR_TRACE': '1',
+        })
+        record = self.artifacts / 'failure-full-destroy.txt'
+        record.write_text('/tmp/demo/tests/full-destroy/run.sh:28: assertion command failed (exit 1)\n')
+        self.env['DEMO_FAILURE_RECORD'] = str(record)
+        return record
+
+    def test_podman_owned_openbao_image_user_is_in_scope_result(self):
+        identity = self.select_openbao_member()
+        result = self.invoke()
+        self.assertEqual(0, result.returncode, result.stderr)
+        receipt_path = self.artifacts / 'failure-runtime/test/scope-result.json'
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual('success', receipt['outcome'])
+        self.assertEqual([{
+            'image_id': '8b664b4dd46db74a327e373f7b9581e39a1447b7d788b9b69f664896683c14d5',
+            'image_digest': 'sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf',
+            'configured_user': 'openbao',
+        }], receipt['podman_openbao_member_image_users'])
+        self.assertEqual([{
+            'mount_inventory': 'available',
+            'mount_masks_etc': False,
+            'mount_masks_passwd': False,
+            'userns_mode': 'keep-id',
+            'numeric_probe': 'not_requested',
+        }], receipt['podman_openbao_member_runtime_users'])
+        self.assertFalse(any(path.name.endswith('.openbao-image-user.json')
+                             for path in self.artifacts.rglob('*') if path.is_file()))
+        inspect = [args for args in self.native_actions() if args[0] == 'inspect']
+        self.assertEqual([['inspect', '--format',
+                           '[{{json .State}},{{json .Image}},{{json .ImageDigest}},{{json .Config.User}},'
+                           '{{json .Mounts}},{{json .HostConfig.UsernsMode}}]',
+                           identity]], inspect)
+        self.assertFalse(any(args[0] == 'exec' for args in self.native_actions()))
+        receipt_text = receipt_path.read_text()
+        self.assertNotIn('/private/host/path', receipt_text)
+        self.assertNotIn('openbao.hcl', receipt_text)
+
+    def test_exact_podman_openbao_image_allows_only_opt_in_numeric_nonroot_probe(self):
+        identity = self.select_openbao_member()
+        self.enable_full_destroy_probe_context()
+        foreign = 'f' * 64
+        self.state['rows'].append([foreign, self.project + '-openbao-member-2',
+                                   self.project, self.project,
+                                   'openbao-member-2', 'openbao-member-2'])
+        self.state['containers'][foreign] = {'Paused': False, 'Running': True}
+        self.state['mounts'] = [
+            {'Destination': '/etc/passwd', 'Source': '/private/host/passwd'},
+            {'Destination': '/run/baseharbor/openbao/ca.pem', 'Source': '/private/host/ca.pem'},
+        ]
+        self.state['probe_stdout'] = 'uid=100\ngid=1000\n'
+        self.state['probe_returncode'] = 1
+        result = self.invoke(gate='full-destroy')
+        self.assertEqual(0, result.returncode, result.stderr)
+        receipt_path = self.artifacts / 'failure-runtime/full-destroy/scope-result.json'
+        receipt = json.loads(receipt_path.read_text())
+        probe = receipt['podman_openbao_member_runtime_users'][0]
+        self.assertEqual({
+            'mount_inventory': 'available',
+            'mount_masks_etc': False,
+            'mount_masks_passwd': True,
+            'userns_mode': 'keep-id',
+            'numeric_probe': 'started',
+            'effective_uid_matches_image': True,
+            'effective_gid_matches_image': True,
+            'numeric_identity': 'image_uid_gid',
+            'passwd_file': 'readable',
+            'openbao_account': 'missing_or_uid_gid_changed',
+        }, probe)
+        execs = [args for args in self.native_actions() if args[0] == 'exec']
+        self.assertEqual(1, len(execs))
+        self.assertEqual(['exec', '--user', '100:1000', identity], execs[0][:4])
+        self.assertNotIn(foreign, execs[0])
+        self.assertNotIn('/private/host', receipt_path.read_text())
+        self.assertNotIn('private raw probe failure', receipt_path.read_text())
+
+    def test_numeric_probe_discards_raw_exec_error(self):
+        self.select_openbao_member()
+        self.enable_full_destroy_probe_context()
+        self.state['probe_error'] = 70
+        result = self.invoke(gate='full-destroy')
+        self.assertEqual(0, result.returncode, result.stderr)
+        receipt_path = self.artifacts / 'failure-runtime/full-destroy/scope-result.json'
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual('result_unavailable', receipt['podman_openbao_member_runtime_users'][0]['numeric_probe'])
+        self.assertNotIn('private raw probe failure', receipt_path.read_text())
+        self.assertNotIn('private raw probe failure', result.stdout + result.stderr)
+
+    def test_exact_podman_openbao_mount_over_etc_is_reported_without_source_path(self):
+        self.select_openbao_member()
+        self.state['mounts'] = [{'Destination': '/etc', 'Source': '/private/host/etc'}]
+        result = self.invoke()
+        self.assertEqual(0, result.returncode, result.stderr)
+        receipt_path = self.artifacts / 'failure-runtime/test/scope-result.json'
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual({
+            'mount_inventory': 'available',
+            'mount_masks_etc': True,
+            'mount_masks_passwd': True,
+            'userns_mode': 'keep-id',
+            'numeric_probe': 'not_requested',
+        }, receipt['podman_openbao_member_runtime_users'][0])
+        self.assertNotIn('/private/host', receipt_path.read_text())
+
+    def test_numeric_probe_is_not_run_for_mismatched_image(self):
+        identity = self.select_openbao_member()
+        self.enable_full_destroy_probe_context()
+        self.state['image_id'] = 'sha256:' + '1' * 64
+        result = self.invoke(gate='full-destroy')
+        self.assertEqual(0, result.returncode, result.stderr)
+        actions = self.native_actions()
+        self.assertTrue(all(args[-1] == identity for args in actions if args[0] == 'inspect'))
+        self.assertFalse(any(args[0] == 'exec' for args in actions))
+
+    def test_numeric_probe_requires_exact_official_failed_full_destroy_capture(self):
+        for case in ('ci', 'atomic', 'gate_env', 'trace', 'gate_arg', 'scope',
+                     'missing_record', 'record_content', 'cleanup_mode'):
+            with self.subTest(case=case):
+                identity = self.select_openbao_member()
+                record = self.enable_full_destroy_probe_context()
+                gate = 'full-destroy'
+                mode = 'diagnostics'
+                if case == 'ci':
+                    self.env['CI'] = 'false'
+                elif case == 'atomic':
+                    self.env['DEMO_ATOMIC_GATE'] = '0'
+                elif case == 'gate_env':
+                    self.env['GATE'] = 'cleanup'
+                elif case == 'trace':
+                    self.env['BASEHARBOR_DEMO_OPERATOR_TRACE'] = '0'
+                elif case == 'gate_arg':
+                    gate = 'cleanup'
+                elif case == 'scope':
+                    self.env['DEMO_FAILURE_RECORD'] = str(self.artifacts / 'failure-cleanup.txt')
+                    (self.artifacts / 'failure-cleanup.txt').write_text(
+                        '/tmp/demo/tests/cleanup/run.sh:28: assertion failed\n')
+                elif case == 'missing_record':
+                    record.unlink()
+                elif case == 'record_content':
+                    record.write_text('/tmp/demo/tests/policy/run.sh:28: assertion failed\n')
+                elif case == 'cleanup_mode':
+                    mode = '--unpause-owned'
+                self.calls.unlink(missing_ok=True)
+                result = self.invoke(mode=mode, gate=gate)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertFalse(any(args[0] == 'exec' for args in self.native_actions()))
+
+    def test_numeric_probe_with_uid_gid_mismatch_reports_no_passwd_claim(self):
+        self.select_openbao_member()
+        self.enable_full_destroy_probe_context()
+        self.state['probe_stdout'] = 'uid=101\ngid=1000\n'
+        self.state['probe_returncode'] = 0
+        result = self.invoke(gate='full-destroy')
+        self.assertEqual(0, result.returncode, result.stderr)
+        receipt = json.loads((self.artifacts / 'failure-runtime/full-destroy/scope-result.json').read_text())
+        probe = receipt['podman_openbao_member_runtime_users'][0]
+        self.assertEqual('uid_gid_mismatch', probe['numeric_identity'])
+        self.assertFalse(probe['effective_uid_matches_image'])
+        self.assertTrue(probe['effective_gid_matches_image'])
+        self.assertNotIn('passwd_file', probe)
+        self.assertNotIn('openbao_account', probe)
+
+    def test_openbao_image_user_is_omitted_for_docker_and_other_podman_service(self):
+        for runtime, service in (('docker', 'openbao-member-1'),
+                                 ('podman', 'openbao-member-2')):
+            with self.subTest(runtime=runtime, service=service):
+                identity = self.select_openbao_member(runtime=runtime, service=service)
+                self.calls.unlink(missing_ok=True)
+                result = self.invoke()
+                self.assertEqual(0, result.returncode, result.stderr)
+                receipt = json.loads((self.artifacts / 'failure-runtime/test/scope-result.json').read_text())
+                self.assertNotIn('podman_openbao_member_image_users', receipt)
+                inspect = [args for args in self.native_actions() if args[0] == 'inspect']
+                self.assertEqual([['inspect', '--format', '{{json .State}}', identity]], inspect)
 
     def handoff_foreign(self, check_error=0, remove_error=0):
         (self.fixture / 'new-edit-foreign.json').write_text('private fake owner receipt')
@@ -351,14 +589,108 @@ os.execv(sys.executable,[sys.executable,*args])
                 self.assertEqual('failure', receipt['outcome'])
                 self.state.pop(error)
 
-    def cleanup(self, initial_status, signal=None):
+    def cleanup(self, initial_status, signal=None, *, last_gate_activity='',
+                last_executed_gate='', last_executed_gate_status='',
+                gate_failure_seen=0):
         self.save()
         source = (ROOT / 'scripts/acceptance.sh').read_text()
-        function_and_traps = source.split('cleanup() {\n', 1)[1].split('\ndeclare -A selected=', 1)[0]
+        function_and_traps = source.split('cleanup() {\n', 1)[1].split('\nrecord_group() {', 1)[0]
         action = 'kill -' + signal + ' $$' if signal else 'exit ' + str(initial_status)
-        script = 'cleanup() {\n' + function_and_traps + '\n' + action
+        tracked = '\n'.join((
+            'last_gate_activity=' + shlex.quote(last_gate_activity),
+            'last_executed_gate=' + shlex.quote(last_executed_gate),
+            'last_executed_gate_status=' + shlex.quote(last_executed_gate_status),
+            'gate_failure_seen=' + str(gate_failure_seen),
+        ))
+        script = tracked + '\ncleanup() {\n' + function_and_traps + '\n' + action
         return subprocess.run(['bash', '-c', script], cwd=ROOT, env=self.env,
                               capture_output=True, text=True, timeout=15)
+
+    def test_successful_terminal_full_destroy_skips_only_redundant_registered_destroy(self):
+        self.handoff_foreign()
+        # If cleanup-preparation runs, this fake Core owner preview fails.
+        # A verified terminal full-destroy must skip it before the preview call.
+        self.state['preview_error'] = 1
+        receipt_path = self.artifacts / 'recovery-qualified.json'
+        receipt_path.write_text(json.dumps({
+            'result': 'success', 'cleanup': 'pending',
+            'operator_recovery': {'preserved': True},
+        }))
+        result = self.cleanup(
+            0, last_gate_activity='full-destroy', last_executed_gate='full-destroy',
+            last_executed_gate_status='PASS')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('skip owner preparation and duplicate registered destroy after verified full-destroy',
+                      result.stderr)
+        calls = self.recorded()
+        self.assertFalse(any(row['program'] == 'baha' and row['args'] == ['platform', 'destroy', '--json']
+                             for row in calls), calls)
+        self.assertFalse(any(row['program'] == 'baha' and '--yes' in row['args']
+                             for row in calls))
+        self.assertEqual([['--foreign-check'], ['--foreign-remove']],
+                         [row['args'] for row in calls if row['program'] == 'foreign-helper'])
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual('success', receipt['result'])
+        self.assertEqual('success', receipt['cleanup'])
+        self.assertEqual({'preserved': True}, receipt['operator_recovery'])
+
+    def test_full_destroy_shortcut_requires_success_latest_gate_and_missing_state(self):
+        controls = [
+            ('nonzero parent', 19, 'full-destroy', 'full-destroy', 'PASS', 0, '', 19),
+            ('later gate', 0, 'reconciliation', 'reconciliation', 'PASS', 0, '', 0),
+            ('failed gate', 0, 'full-destroy', 'full-destroy', 'FAIL', 1, '', 0),
+            ('config remains', 0, 'full-destroy', 'full-destroy', 'PASS', 0, 'config', 0),
+            ('data remains', 0, 'full-destroy', 'full-destroy', 'PASS', 0, 'data', 0),
+            ('owner preparation failed', 0, 'reconciliation', 'reconciliation', 'PASS', 0,
+             'preview-error', 1),
+        ]
+        for label, initial, activity, executed, gate_status, gate_failure, state, expected in controls:
+            with self.subTest(control=label):
+                self.calls.unlink(missing_ok=True)
+                self.state.pop('preview_error', None)
+                for root in (self.fixture / 'config/baseharbor',
+                             self.fixture / 'data/baseharbor'):
+                    shutil.rmtree(root, ignore_errors=True)
+                if state == 'config':
+                    (self.fixture / 'config/baseharbor').mkdir(parents=True)
+                elif state == 'data':
+                    (self.fixture / 'data/baseharbor').mkdir(parents=True)
+                elif state == 'preview-error':
+                    self.state['preview_error'] = True
+                result = self.cleanup(
+                    initial, last_gate_activity=activity,
+                    last_executed_gate=executed,
+                    last_executed_gate_status=gate_status,
+                    gate_failure_seen=gate_failure)
+                self.assertEqual(expected, result.returncode, result.stderr)
+                self.assertNotIn('skip duplicate registered destroy', result.stderr)
+                self.assertTrue(any(row['program'] == 'baha' and '--yes' in row['args']
+                                    for row in self.recorded()))
+                if state == 'preview-error':
+                    self.assertTrue(any(row['program'] == 'baha'
+                                        and row['args'] == ['platform', 'destroy', '--json']
+                                        for row in self.recorded()))
+                    receipt = json.loads((self.artifacts / 'failure-runtime/cleanup-preparation/scope-result.json').read_text())
+                    self.assertEqual('failure', receipt['outcome'])
+
+    def test_terminal_full_destroy_preserves_an_earlier_gate_failure(self):
+        self.handoff_foreign()
+        self.state['preview_error'] = 1
+        receipt_path = self.artifacts / 'recovery-qualified.json'
+        receipt_path.write_text(json.dumps({'result': 'success', 'cleanup': 'pending'}))
+
+        result = self.cleanup(
+            1, last_gate_activity='full-destroy', last_executed_gate='full-destroy',
+            last_executed_gate_status='PASS', gate_failure_seen=1)
+
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('cleanup: complete', result.stderr)
+        self.assertFalse(any(row['program'] == 'baha' for row in self.recorded()))
+        self.assertEqual([['--foreign-check'], ['--foreign-remove']],
+                         [row['args'] for row in self.recorded() if row['program'] == 'foreign-helper'])
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual('failure', receipt['result'])
+        self.assertEqual('success', receipt['cleanup'])
 
     def test_real_cleanup_trap_preserves_original_error_and_foreign_pause(self):
         result = self.cleanup(19)

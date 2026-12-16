@@ -9,10 +9,11 @@ for file in "$ARTIFACT_DIR"/*.txt "$ARTIFACT_DIR"/*.json; do
 done
 pass "Secret Leak Checks" "no acceptance secret in captured output"
 
+reference_managed_owner
 set +e
 (
   cd "$DEMO_ROOT"
-  BASEHARBOR_PROVIDER_PROMETHEUS_SCOPE=external "$BAHA" app apply
+  BASEHARBOR_PROVIDER_PROMETHEUS_SCOPE=external "$BAHA" app up
 ) >"$ARTIFACT_DIR/unsupported-placement.txt" 2>&1
 rc=$?
 set -e

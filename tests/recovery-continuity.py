@@ -26,7 +26,7 @@ values = dict(x.split('=', 1) for x in selected[0]['Config'].get('Env', []) if '
 secret = values.get('APP_SECRET', '')
 if not secret or secret == 'standalone-demo-secret':
     raise SystemExit('actual managed application secret was not delivered')
-status = json.loads(subprocess.check_output([os.environ['BAHA'], 'status', '--json'], text=True))
+status = json.loads(subprocess.check_output([os.environ['BAHA'], 'app', 'status', '--json'], text=True))
 identity = {k: status.get(k) for k in ('application_id', 'deployment_id')}
 if not all(isinstance(v, str) and v for v in identity.values()):
     raise SystemExit('canonical application/deployment identity is unavailable')

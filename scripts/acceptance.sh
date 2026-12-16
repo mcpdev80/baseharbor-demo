@@ -31,32 +31,116 @@ jq -e --slurpfile gates "$GATE_REGISTRY" '
   ([.[][]] | sort) == ([$gates[0][].name] | sort)
 ' "$SUITE_REGISTRY" >/dev/null
 
+declare -A selected=()
+declare -A gate_status=()
+full_suite=0
+last_gate_activity=""
+last_executed_gate=""
+last_executed_gate_status=""
+gate_failure_seen=0
+
+gate_exists() {
+  jq -e --arg gate "$1" 'any(.[]; .name == $gate)' "$GATE_REGISTRY" >/dev/null
+}
+
+select_gate() {
+  local gate="$1"
+  gate_exists "$gate" || {
+    echo "Unknown demo acceptance gate: $gate" >&2
+    exit 2
+  }
+  selected["$gate"]=1
+}
+
+if [ -n "${DEMO_SUITE:-}" ]; then
+  if [ -n "${DEMO_GROUPS:-}" ] || [ "$#" -ne 0 ]; then
+    echo "DEMO_SUITE cannot be combined with DEMO_GROUPS or positional gates." >&2
+    exit 2
+  fi
+  jq -e --arg suite "$DEMO_SUITE" 'has($suite)' "$SUITE_REGISTRY" >/dev/null || {
+    echo "Unknown demo acceptance suite: $DEMO_SUITE" >&2
+    exit 2
+  }
+  full_suite=1
+  while IFS= read -r gate; do
+    select_gate "$gate"
+  done < <(jq -r --arg suite "$DEMO_SUITE" '.[$suite][]' "$SUITE_REGISTRY")
+elif [ "$#" -eq 0 ] && [ -z "${DEMO_GROUPS:-}" ]; then
+  full_suite=1
+  while IFS= read -r gate; do
+    select_gate "$gate"
+  done < <(jq -r '.[] | select(.name != "team-authority") | .name' "$GATE_REGISTRY")
+else
+  if [ -n "${DEMO_GROUPS:-}" ]; then
+    IFS=',' read -r -a env_groups <<< "$DEMO_GROUPS"
+    for gate in "${env_groups[@]}"; do
+      select_gate "$gate"
+    done
+  fi
+  for gate in "$@"; do
+    select_gate "$gate"
+  done
+fi
+
+if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
+  changed=1
+  while [ "$changed" -eq 1 ]; do
+    changed=0
+    for gate in "${!selected[@]}"; do
+      while IFS= read -r dependency; do
+        [ -n "$dependency" ] || continue
+        gate_exists "$dependency" || {
+          echo "Gate $gate requires unknown gate $dependency" >&2
+          exit 2
+        }
+        if [ "${selected[$dependency]:-0}" != "1" ]; then
+          selected["$dependency"]=1
+          changed=1
+        fi
+      done < <(jq -r --arg gate "$gate" '.[] | select(.name == $gate) | .requires[]' "$GATE_REGISTRY")
+    done
+  done
+fi
+
+if [ "${selected[team-authority]:-0}" = "1" ]; then
+  if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ] || [ "${#selected[@]}" -ne 1 ]; then
+    echo "The team-authority gate requires a separate atomic acceptance fixture." >&2
+    exit 2
+  fi
+  team_target="atomic-${BASEHARBOR_TEST_RUNTIME:-docker}-team-authority"
+  if [ "${BASEHARBOR_TARGET:-$team_target}" != "$team_target" ]; then
+    echo "The team-authority gate requires the dedicated Target $team_target." >&2
+    exit 2
+  fi
+  export BASEHARBOR_TARGET="$team_target"
+  if [ "$(systemctl --user show "baseharbor-core-$team_target.service" --property=LoadState --value)" != "not-found" ]; then
+    echo "The team-authority gate requires a fresh management service." >&2
+    exit 2
+  fi
+fi
+
 if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
   export BASEHARBOR_RUNTIME_IMAGE="${BASEHARBOR_RUNTIME_IMAGE:-localhost/baseharbor-runtime:demo-candidate-${BASEHARBOR_SOURCE_REF}}"
 fi
 printf '[acceptance] install: preparing BaseHarbor candidate\n'
 bash "$DEMO_ROOT/scripts/install-baseharbor.sh"
 export BAHA="$BASEHARBOR_INSTALL_DIR/baha"
-printf '[acceptance] install: candidate ready (%s)\n' "$("$BAHA" version | head -n1)"
+printf '[acceptance] install: candidate ready (%s)\n' "$("$BAHA" system version | head -n1)"
 export BASEHARBOR_TEST_RUNTIME="${BASEHARBOR_TEST_RUNTIME:-docker}"
 export BASEHARBOR_DEMO_FIXTURE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/baseharbor-demo-fixture.XXXXXX")"
 export XDG_CONFIG_HOME="$BASEHARBOR_DEMO_FIXTURE/config"
 export XDG_DATA_HOME="$BASEHARBOR_DEMO_FIXTURE/data"
-target_name="${BASEHARBOR_TARGET:-demo-${BASEHARBOR_TEST_RUNTIME}}"
+export BASEHARBOR_TARGET="${BASEHARBOR_TARGET:-demo-${BASEHARBOR_TEST_RUNTIME}}"
 command -v "$BASEHARBOR_TEST_RUNTIME" >/dev/null 2>&1
 
 rm -rf "$XDG_CONFIG_HOME/baseharbor" "$XDG_DATA_HOME/baseharbor" "$XDG_DATA_HOME/baseharbor-recovery"
-printf '[acceptance] target: creating %s on %s\n' "$target_name" "$BASEHARBOR_TEST_RUNTIME"
-# The environment variable selects an existing target. Keep it unset while
-# creating the fresh CI target, then select it for the gates below.
-unset BASEHARBOR_TARGET
-"$BAHA" target create "$target_name" \
-  --provider "$BASEHARBOR_TEST_RUNTIME" \
+printf '[acceptance] target: creating %s on %s\n' "$BASEHARBOR_TARGET" "$BASEHARBOR_TEST_RUNTIME"
+"$BAHA" target new "$BASEHARBOR_TARGET" \
+  --runtime-provider "$BASEHARBOR_TEST_RUNTIME" \
   --access "local-$BASEHARBOR_TEST_RUNTIME" \
   --reference local \
   --scope default \
   --default >/dev/null
-export BASEHARBOR_TARGET="$target_name"
 printf '[acceptance] target: ready\n'
 
 # BaseHarbor keeps Podman storage in the host runtime context. The demo's
@@ -78,20 +162,71 @@ cleanup() {
   set +e
   cd "$DEMO_ROOT"
   printf '[acceptance] cleanup: begin (exit=%s)\n' "$status" >&2
+  state_root="${BASEHARBOR_STATE_DIR:-${XDG_DATA_HOME:-}/baseharbor}"
+  installation_removed=0
+  if [ "${last_executed_gate:-}" = "full-destroy" ]; then
+    installation_removed=1
+  elif [ "${last_executed_gate:-}" = "team-authority" ]; then
+    receipt="$BASEHARBOR_DEMO_FIXTURE/team-authority-cleanup.json"
+    if [ -f "$receipt" ] && [ ! -L "$receipt" ] && jq -e --arg target "$BASEHARBOR_TARGET" '
+      (type == "array") and length == 2 and all(.[];
+        .target == $target and (.installation_id | type == "string" and length > 0) and
+        (.preview_execution_id | type == "string" and length > 0) and
+        (.verification == "verified-native-removal-after-disconnect" or .verification == "terminal-response-and-native-removal")
+      ) and ([.[].installation_id] | unique | length) == 2
+    ' "$receipt" >/dev/null; then
+      installation_removed=1
+    fi
+  fi
+  skip_full_destroy_cleanup=0
+  # A failed report may follow a verified terminal Full Destroy. In that case
+  # preserve the report status and avoid reopening authority on the removed Core.
+  terminal_cleanup_eligible=0
+  if [ "$status" -eq 0 ] && [ "${gate_failure_seen:-0}" -eq 0 ]; then
+    terminal_cleanup_eligible=1
+  elif [ "$status" -eq 1 ] && [ "${gate_failure_seen:-0}" -eq 1 ] \
+    && [ "${last_executed_gate:-}" = "full-destroy" ]; then
+    terminal_cleanup_eligible=1
+  fi
+  if [ "$terminal_cleanup_eligible" -eq 1 ] \
+    && [ "${last_gate_activity:-}" = "${last_executed_gate:-}" ] \
+    && [ "$installation_removed" -eq 1 ] \
+    && [ "${last_executed_gate_status:-}" = "PASS" ] \
+    && [ -n "${XDG_CONFIG_HOME:-}" ] \
+    && [ -n "${XDG_DATA_HOME:-}" ] \
+    && [ -n "${BASEHARBOR_TARGET:-}" ] \
+    && [ ! -e "$state_root/targets/$BASEHARBOR_TARGET/deployments" ] \
+    && [ ! -L "$state_root/targets/$BASEHARBOR_TARGET/deployments" ] \
+    && [ ! -e "$XDG_CONFIG_HOME/baseharbor" ] \
+    && [ ! -L "$XDG_CONFIG_HOME/baseharbor" ] \
+    && [ ! -e "$XDG_DATA_HOME/baseharbor" ] \
+    && [ ! -L "$XDG_DATA_HOME/baseharbor" ]; then
+    skip_full_destroy_cleanup=1
+  fi
   # Resume only exact native resources in Core's current read-only owner
   # inventory. A foreign paused sentinel is neither an error nor permission.
   cleanup_preparation=0
-  bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup-preparation --unpause-owned || cleanup_preparation=$?
-  if [ "$status" -ne 0 ]; then
-    bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup || true
+  if [ "$skip_full_destroy_cleanup" -eq 0 ]; then
+    bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup-preparation --unpause-owned || cleanup_preparation=$?
+    if [ "$status" -ne 0 ]; then
+      bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup || true
+    fi
   fi
 
-  printf '[acceptance] cleanup: destroy registered BaseHarbor state\n' >&2
   cleanup_result=success
-  # Installation teardown includes provider handoffs and ordered native stops.
-  # Match the fixture command budget; a 90-second outer timeout truncates valid cleanup.
-  timeout --signal=TERM --kill-after=5s 900s python3 "$DEMO_ROOT/tests/fixture-consent.py" "$BAHA" destroy --all --yes >"$ARTIFACT_DIR/cleanup.json" 2>"$ARTIFACT_DIR/cleanup.stderr.txt"
-  cleanup_exit=$?
+  cleanup_exit=0
+  if [ "$skip_full_destroy_cleanup" -eq 1 ]; then
+    case "$last_executed_gate" in
+      full-destroy) printf '[acceptance] cleanup: skip owner preparation and duplicate registered destroy after verified full-destroy\n' >&2 ;;
+      team-authority) printf '[acceptance] cleanup: skip duplicate teardown after verified Team fixture removal\n' >&2 ;;
+    esac
+  else
+    printf '[acceptance] cleanup: destroy registered BaseHarbor state\n' >&2
+    # Installation teardown includes provider handoffs and ordered native stops.
+    # Match the fixture command budget; a 90-second outer timeout truncates valid cleanup.
+    timeout --signal=TERM --kill-after=5s 900s python3 "$DEMO_ROOT/tests/fixture-consent.py" "$BAHA" platform destroy --yes >"$ARTIFACT_DIR/cleanup.json" 2>"$ARTIFACT_DIR/cleanup.stderr.txt"
+    cleanup_exit=$?
+  fi
   foreign_check=0
   foreign_remove=0
   # The heavy New/Edit gate hands off its own private sentinel receipt. Verify
@@ -129,78 +264,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 
-declare -A selected=()
-declare -A gate_status=()
-full_suite=0
-
-gate_exists() {
-  jq -e --arg gate "$1" 'any(.[]; .name == $gate)' "$GATE_REGISTRY" >/dev/null
-}
-
-select_gate() {
-  local gate="$1"
-  gate_exists "$gate" || {
-    echo "Unknown demo acceptance gate: $gate" >&2
-    exit 2
-  }
-  selected["$gate"]=1
-}
-
-if [ -n "${DEMO_SUITE:-}" ]; then
-  if [ -n "${DEMO_GROUPS:-}" ] || [ "$#" -ne 0 ]; then
-    echo "DEMO_SUITE cannot be combined with DEMO_GROUPS or positional gates." >&2
-    exit 2
-  fi
-  jq -e --arg suite "$DEMO_SUITE" 'has($suite)' "$SUITE_REGISTRY" >/dev/null || {
-    echo "Unknown demo acceptance suite: $DEMO_SUITE" >&2
-    exit 2
-  }
-  full_suite=1
-  while IFS= read -r gate; do
-    select_gate "$gate"
-  done < <(jq -r --arg suite "$DEMO_SUITE" '.[$suite][]' "$SUITE_REGISTRY")
-elif [ "$#" -eq 0 ] && [ -z "${DEMO_GROUPS:-}" ]; then
-  full_suite=1
-  while IFS= read -r gate; do
-    select_gate "$gate"
-  done < <(jq -r '.[].name' "$GATE_REGISTRY")
-else
-  if [ -n "${DEMO_GROUPS:-}" ]; then
-    IFS=',' read -r -a env_groups <<< "$DEMO_GROUPS"
-    for gate in "${env_groups[@]}"; do
-      select_gate "$gate"
-    done
-  fi
-  for gate in "$@"; do
-    select_gate "$gate"
-  done
-fi
-
-if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
-  changed=1
-  while [ "$changed" -eq 1 ]; do
-    changed=0
-    for gate in "${!selected[@]}"; do
-      while IFS= read -r dependency; do
-        [ -n "$dependency" ] || continue
-        gate_exists "$dependency" || {
-          echo "Gate $gate requires unknown gate $dependency" >&2
-          exit 2
-        }
-        if [ "${selected[$dependency]:-0}" != "1" ]; then
-          selected["$dependency"]=1
-          changed=1
-        fi
-      done < <(jq -r --arg gate "$gate" '.[] | select(.name == $gate) | .requires[]' "$GATE_REGISTRY")
-    done
-  done
-fi
-
 record_group() {
   local gate="$1"
   local status="$2"
   local detail="$3"
   gate_status["$gate"]="$status"
+  if [ "$status" != "PASS" ]; then
+    gate_failure_seen=1
+  fi
   printf '%s\t%s\t%s\n' "$gate" "$status" "$detail" >> "$ARTIFACT_DIR/groups.tsv"
 }
 
@@ -241,7 +312,7 @@ environment_is_usable() {
   set +e
   (
     cd "$DEMO_ROOT"
-    "$BAHA" status -o json >"$status_file" 2>"$stderr_file"
+    "$BAHA" app status -o json >"$status_file" 2>"$stderr_file"
   )
   set -e
 
@@ -261,6 +332,9 @@ report_and_exit() {
 mapfile -t ordered_gates < <(jq -r '.[].name' "$GATE_REGISTRY")
 for gate in "${ordered_gates[@]}"; do
   [ "${selected[$gate]:-0}" = "1" ] || continue
+  # Any later selected-gate activity revokes the cleanup shortcut, including a
+  # gate that is blocked before its test command can start.
+  last_gate_activity="$gate"
   script="$DEMO_ROOT/tests/$gate/run.sh"
   test -x "$script" || test -f "$script" || {
     echo "Demo gate script missing: $script" >&2
@@ -292,20 +366,27 @@ for gate in "${ordered_gates[@]}"; do
   fi
 
   printf '\n>>> demo-%s\n' "$gate"
-  if [ "${DEMO_ATOMIC_GATE:-0}" = "1" ] && [ "$gate" != "guided" ] && [ "$gate" != "config-matrix" ] && [ "$gate" != "init" ] && [ "$gate" != "mcp" ] && [ "$gate" != "agent" ]; then
-    bash "$DEMO_ROOT/tests/atomic-bootstrap.sh" "$gate"
+  if [ "${DEMO_ATOMIC_GATE:-0}" = "1" ]; then
+    case "$gate" in
+      guided|config-matrix|init|mcp|agent|team-authority) ;;
+      *) bash "$DEMO_ROOT/tests/atomic-bootstrap.sh" "$gate" ;;
+    esac
   fi
   export DEMO_FAILURE_RECORD="$ARTIFACT_DIR/failure-${gate}.txt"
   rm -f "$DEMO_FAILURE_RECORD"
+  last_executed_gate="$gate"
+  last_executed_gate_status=RUNNING
   set +e
   bash "$script"
   rc=$?
   set -e
 
   if [ "$rc" -eq 0 ]; then
+    last_executed_gate_status=PASS
     record_group "$gate" PASS "selected acceptance gate passed"
     continue
   fi
+  last_executed_gate_status=FAIL
 
   # A later full-destroy gate can remove the failed runtime before EXIT.
   # Preserve the original failure while its containers are still available.

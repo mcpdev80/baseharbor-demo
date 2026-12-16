@@ -3,6 +3,7 @@ set -euo pipefail
 source "$DEMO_ROOT/tests/lib.sh"
 
 section "Workload security"
+reference_managed_owner
 tmp="$(mktemp)"
 cp "$DEMO_ROOT/compose.yaml" "$tmp"
 trap 'cp "$tmp" "$DEMO_ROOT/compose.yaml"; rm -f "$tmp"' EXIT
@@ -11,8 +12,10 @@ python3 - "$DEMO_ROOT/compose.yaml" <<'PY'
 from pathlib import Path
 p = Path(__import__("sys").argv[1])
 s = p.read_text()
-s = s.replace("    restart: unless-stopped\n\n  postgres:", "    restart: unless-stopped\n    privileged: true\n\n  postgres:", 1)
-p.write_text(s)
+workload = "  demo-app:\n"
+if s.count(workload) != 1:
+    raise SystemExit("Expected exactly one demo-app service for the privileged workload probe")
+p.write_text(s.replace(workload, workload + "    privileged: true\n", 1))
 PY
 
 set +e
@@ -23,6 +26,7 @@ set +e
 rc=$?
 set -e
 test "$rc" -ne 0
+grep -Fq 'privileged containers bypass the documented workload isolation boundary' "$ARTIFACT_DIR/security-privileged.txt"
 pass "Workload Security" "privileged workload denied before mutation"
 
 cp "$tmp" "$DEMO_ROOT/compose.yaml"
@@ -31,6 +35,7 @@ rm -f "$tmp"
 
 
 section "TLS file binding boundary"
+reference_managed_owner
 
 (
   cd "$DEMO_ROOT"
@@ -129,10 +134,11 @@ security_api_post trace /api/trace '.export_configured==true'
 pass "TLS File Bindings" "environment exposes paths only; CA/cert/key material is mounted as files and consumed by the workload"
 
 section "Canonical development gateway security"
+reference_managed_owner
 
 (
   cd "$DEMO_ROOT"
-  "$BAHA" status -o json > "$ARTIFACT_DIR/security-canonical-status.json" 2>"$ARTIFACT_DIR/security-canonical-status.stderr.txt" || true
+  "$BAHA" app status -o json > "$ARTIFACT_DIR/security-canonical-status.json" 2>"$ARTIFACT_DIR/security-canonical-status.stderr.txt" || true
   test -s "$ARTIFACT_DIR/security-canonical-status.json" || {
     echo "canonical gateway status produced no JSON" >&2
     cat "$ARTIFACT_DIR/security-canonical-status.stderr.txt" >&2 || true

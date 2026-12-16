@@ -48,7 +48,7 @@ if [ -n "$prebuilt_binary" ]; then
   chmod 0755 "$install_dir/baha"
 
   if [ -n "$source_ref" ]; then
-    binary_version="$("$install_dir/baha" version)"
+    binary_version="$("$install_dir/baha" system version)"
     case "$binary_version" in
       *"commit $source_ref"*) ;;
       *)
@@ -56,7 +56,7 @@ if [ -n "$prebuilt_binary" ]; then
         exit 1
         ;;
     esac
-    image_version="$(container_runtime run --rm --entrypoint /usr/local/bin/baha "$BASEHARBOR_RUNTIME_IMAGE" version)"
+    image_version="$(container_runtime run --rm --entrypoint /usr/local/bin/baha "$BASEHARBOR_RUNTIME_IMAGE" system version)"
     case "$image_version" in
       *"commit $source_ref"*) ;;
       *)
@@ -67,7 +67,7 @@ if [ -n "$prebuilt_binary" ]; then
   fi
 
   printf 'Using prebuilt BaseHarbor candidate and preloaded runtime image.\n'
-  "$install_dir/baha" version
+  "$install_dir/baha" system version
   exit 0
 fi
 
@@ -89,7 +89,7 @@ if [ -n "$source_ref" ]; then
     cp "$install_dir/baha" /tmp/baseharbor-runtime-image/baha
     cp deploy/control-plane/Dockerfile.binary /tmp/baseharbor-runtime-image/Dockerfile
     container_runtime build --pull --no-cache -t "$runtime_image" /tmp/baseharbor-runtime-image
-    image_version="$(container_runtime run --rm --entrypoint /usr/local/bin/baha "$runtime_image" version)"
+    image_version="$(container_runtime run --rm --entrypoint /usr/local/bin/baha "$runtime_image" system version)"
     printf 'Prepared runtime candidate image: %s\n' "$image_version"
     case "$image_version" in
       *"commit $source_ref"*) ;;
@@ -102,7 +102,7 @@ if [ -n "$source_ref" ]; then
 
   export BASEHARBOR_RUNTIME_IMAGE="$runtime_image"
   printf 'Prepared BaseHarbor candidate %s from source.\n' "$source_ref"
-  "$install_dir/baha" version
+  "$install_dir/baha" system version
   exit 0
 fi
 
@@ -119,4 +119,4 @@ esac
 curl -fsSL --retry 3 "https://raw.githubusercontent.com/mcpdev80/baseharbor/$version/scripts/install.sh" -o /tmp/baseharbor-install.sh
 chmod 700 /tmp/baseharbor-install.sh
 BASEHARBOR_VERSION="$version" BASEHARBOR_INSTALL_DIR="$install_dir" /tmp/baseharbor-install.sh
-"$install_dir/baha" version
+"$install_dir/baha" system version

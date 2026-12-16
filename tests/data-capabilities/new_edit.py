@@ -200,7 +200,9 @@ def is_postgres_server(item):
 
 
 def owned_postgres():
-    preview = json.loads(cli(ROOT, "destroy", "--all", "--json"))
+    # This read-only plan inventories all registered deployments and native
+    # project resources. A full reference Target can take longer than a CLI read.
+    preview = json.loads(cli(ROOT, "platform", "destroy", "--json", timeout=300))
     if preview.get("preview") is not True or preview.get("destroyed") is not False:
         raise RuntimeError("ownership query did not return a read-only destroy preview")
     result = {}

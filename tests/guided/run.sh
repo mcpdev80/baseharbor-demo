@@ -31,8 +31,9 @@ section "Guided pristine-repository happy path"
 echo "[phase] guided: destroy previous acceptance runtime before pristine init"
 (
   cd "$DEMO_ROOT"
-  run_consented "$BAHA" destroy --all --yes
-) | tee "$ARTIFACT_DIR/guided-pristine-cleanup.txt"
+  reference_managed_owner
+  run_consented "$BAHA" platform destroy --yes
+) | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/guided-pristine-cleanup.txt"
 test ! -e "$XDG_CONFIG_HOME/baseharbor"
 test ! -e "$XDG_DATA_HOME/baseharbor"
 # Recovery files are operator-held and intentionally survive full destroy.
@@ -40,7 +41,7 @@ test ! -e "$XDG_DATA_HOME/baseharbor"
 # only after the managed runtime has been successfully destroyed.
 rm -rf "$XDG_DATA_HOME/baseharbor-recovery"
 clean_generated_state
-"$BAHA" target create "$BASEHARBOR_TARGET"   --provider "$BASEHARBOR_TEST_RUNTIME"   --access "local-$BASEHARBOR_TEST_RUNTIME"   --reference local   --scope default   --default >/dev/null
+"$BAHA" target new "$BASEHARBOR_TARGET"   --runtime-provider "$BASEHARBOR_TEST_RUNTIME"   --access "local-$BASEHARBOR_TEST_RUNTIME"   --reference local   --scope default   --default >/dev/null
 
 # Full installation destroy removed the prior installation owner as intended.
 # Recreate the Core installation on the fresh Target before guided app `up`;
@@ -50,15 +51,12 @@ guided_core_root="$DEMO_ROOT/tests/.guided-control-plane"
 mkdir -p "$guided_core_root"
 (
   cd "$guided_core_root"
-  if ! run_consented "$BAHA" up --yes >"$ARTIFACT_DIR/guided-core-up.txt" 2>&1; then
+  if ! run_consented "$BAHA" platform local up --yes >"$ARTIFACT_DIR/guided-core-up.txt" 2>&1; then
     cat "$ARTIFACT_DIR/guided-core-up.txt" >&2
     exit 1
   fi
-  "$BAHA" doctor >"$ARTIFACT_DIR/guided-core-doctor.txt"
-  if ! grep -q '^READY' "$ARTIFACT_DIR/guided-core-doctor.txt"; then
-    cat "$ARTIFACT_DIR/guided-core-doctor.txt" >&2
-    exit 1
-  fi
+  assert_local_core_ready "$ARTIFACT_DIR/guided-core-doctor.json"
+  reference_managed_owner --fresh
   cd "$DEMO_ROOT"
   rmdir "$guided_core_root"
 )
@@ -75,6 +73,7 @@ if [ "${DEMO_ATOMIC_GATE:-0}" = "1" ]; then
 else
   python3 "$DEMO_ROOT/tests/guided/drive.py"
 fi
+reference_managed_owner
 
 test -s "$DEMO_ROOT/baseharbor.yaml"
 compose_after="$(sha256sum "$DEMO_ROOT/compose.yaml" | awk '{print $1}')"
@@ -98,22 +97,35 @@ if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
   grep -q 'uploads' "$DEMO_ROOT/baseharbor.yaml"
 fi
 
+if [ -n "${CI:-}" ] && [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" != "1" ]; then
+  source "$DEMO_ROOT/tests/policy/operator-test-certificate.sh"
+  trap operator_test_idp_cleanup EXIT
+  operator_test_idp_setup dev
+fi
+
+# Provider and route assertions can outlast the managed owner's verified
+# session. Check the same owner at each authenticated CLI boundary.
+read_guided_state() {
+  reference_managed_owner >&2 || return
+  "$BAHA" "$@"
+}
+
 (
   cd "$DEMO_ROOT"
   echo "[phase] guided status: collect application readiness"
-  "$BAHA" status --verbose | tee "$ARTIFACT_DIR/guided-status.txt"
+  read_guided_state app status --verbose | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/guided-status.txt"
   echo "[phase] guided doctor: verify provider and workload health"
-  "$BAHA" doctor | tee "$ARTIFACT_DIR/guided-doctor.txt"
+  read_guided_state app doctor | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/guided-doctor.txt"
 )
 
 grep -q '^READY' "$ARTIFACT_DIR/guided-doctor.txt"
-dev_domain="$("$BAHA" dev domain | awk '$1 == "Domain" {print $2}')"
+dev_domain="$(read_guided_state system domain | awk '$1 == "Domain" {print $2}')"
 test "$dev_domain" = "baha.localhost"
 
 if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
   dev_credentials="$(mktemp)"
   chmod 600 "$dev_credentials"
-  "$BAHA" dev credentials >"$dev_credentials"
+  read_guided_state system credentials >"$dev_credentials"
   grep -Eq '^[[:space:]]*Username[[:space:]]+developer$' "$dev_credentials"
   password="$(awk '$1 == "Password" {print $2}' "$dev_credentials")"
   test -n "$password"
@@ -156,7 +168,7 @@ test "$swagger_code" -lt 400
 if [ "${DEMO_ATOMIC_GATE:-0}" != "1" ]; then
   (
     cd "$DEMO_ROOT"
-    "$BAHA" status -o json > "$ARTIFACT_DIR/guided-status.json"
+    read_guided_state app status -o json > "$ARTIFACT_DIR/guided-status.json"
   )
   jq -e '
     .ready == true and

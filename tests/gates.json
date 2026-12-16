@@ -1,18 +1,22 @@
 [
   {
-    "name": "config-matrix",
-    "requires": []
-  },
-  {
-    "name": "guided",
-    "requires": []
-  },
-  {
     "name": "shell-ux",
     "requires": []
   },
   {
     "name": "init",
+    "requires": []
+  },
+  {
+    "name": "mcp",
+    "requires": []
+  },
+  {
+    "name": "config-matrix",
+    "requires": []
+  },
+  {
+    "name": "guided",
     "requires": []
   },
   {
@@ -58,10 +62,6 @@
     ]
   },
   {
-    "name": "mcp",
-    "requires": []
-  },
-  {
     "name": "agent",
     "requires": []
   },
@@ -82,6 +82,10 @@
     "requires": [
       "lifecycle"
     ]
+  },
+  {
+    "name": "team-authority",
+    "requires": []
   },
   {
     "name": "full-destroy",

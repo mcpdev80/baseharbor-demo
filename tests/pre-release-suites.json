@@ -21,5 +21,8 @@
     "failure",
     "backup-restore",
     "full-destroy"
+  ],
+  "team": [
+    "team-authority"
   ]
 }

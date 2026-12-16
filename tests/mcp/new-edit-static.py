@@ -25,7 +25,7 @@ def snapshot(root):
 @contextmanager
 def mcp_session(baha, project, env=None):
     """Use the actual bounded stdio transport for static and native Footprint reads."""
-    process = subprocess.Popen([baha, "mcp", "serve"], cwd=project, env=env,
+    process = subprocess.Popen([baha, "system", "mcp", "serve"], cwd=project, env=env,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True, bufsize=1)
     request_id = 0
@@ -65,6 +65,23 @@ def mcp_session(baha, project, env=None):
             process.wait(timeout=3)
 
 
+def assert_edit_denials(call, target):
+    proposed = call("tools/call", {"name": "baseharbor.app.setup.edit", "arguments": {
+        "target": target, "phase": "propose", "desired": {
+            "target": target, "snapshot_revision": "deliberately-stale-static-snapshot"}}})
+    refusal = proposed.get("structuredContent", {})
+    if (proposed.get("isError") is not True or refusal.get("contract_version") != "v1"
+            or refusal.get("error", {}).get("code") != "conflict"):
+        raise RuntimeError("stale Edit proposal did not return a typed conflict")
+    unconsented = call("tools/call", {"name": "baseharbor.app.setup.edit", "arguments": {
+        "target": target, "phase": "apply", "desired": {
+            "target": target, "snapshot_revision": "deliberately-stale-static-snapshot"}}})
+    rejected = unconsented.get("structuredContent", {})
+    if (unconsented.get("isError") is not True or rejected.get("contract_version") != "v1"
+            or rejected.get("error", {}).get("code") != "validation_failed"):
+        raise RuntimeError("Edit apply without proposal/consent was not rejected")
+
+
 def main():
     baha, output = sys.argv[1:]
     with tempfile.TemporaryDirectory(prefix="baseharbor-mcp-static-") as directory:
@@ -80,17 +97,18 @@ def main():
             return json.loads(subprocess.check_output([baha, *arguments], cwd=project,
                                                      env=env, timeout=30))
 
-        subprocess.run([baha, "target", "create", "mcp-static", "--provider", "docker",
-                        "--access", "local-docker", "--reference", "local", "--scope",
+        runtime = os.environ.get("CONTAINER_CLI") or "docker"
+        subprocess.run([baha, "target", "new", "mcp-static", "--runtime-provider", runtime,
+                        "--access", f"local-{runtime}", "--reference", "local", "--scope",
                         "default", "--default"], cwd=project, env=env, check=True,
                        stdout=subprocess.DEVNULL, timeout=30)
-        initialized = cli("init", "--quick", "--json")
+        initialized = cli("app", "setup", "init", "--quick", "--json")
         if not initialized.get("application_id"):
             raise RuntimeError("source-only init did not establish application identity")
         before = snapshot(root)
         with mcp_session(baha, project, env) as call:
             tools = {tool["name"]: tool for tool in call("tools/list", {})["tools"]}
-            for name in ["baseharbor.app.new", "baseharbor.app.edit", "baseharbor.app.footprint.show"]:
+            for name in ["baseharbor.app.setup.new", "baseharbor.app.setup.edit", "baseharbor.app.footprint.show"]:
                 if name not in tools:
                     raise RuntimeError("registered application operation is missing")
             footprint = call("tools/call", {"name": "baseharbor.app.footprint.show",
@@ -102,25 +120,27 @@ def main():
             if (not isinstance(actual, dict) or actual.get("version") != "baseharbor.footprint/v1"
                     or actual.get("target") != "mcp-static" or actual != expected):
                 raise RuntimeError("CLI/JSON and MCP Footprint contracts differ")
-            proposed = call("tools/call", {"name": "baseharbor.app.edit", "arguments": {
-                "target": "mcp-static", "phase": "propose", "desired": {
-                    "target": "mcp-static", "snapshot_revision": "deliberately-stale-static-snapshot"}}})
-            refusal = proposed.get("structuredContent", {})
-            if (proposed.get("isError") is not True or refusal.get("contract_version") != "v1"
-                    or refusal.get("error", {}).get("code") != "conflict"):
-                raise RuntimeError("stale Edit proposal did not return a typed conflict")
-            unconsented = call("tools/call", {"name": "baseharbor.app.edit", "arguments": {
-                "target": "mcp-static", "phase": "apply", "desired": {
-                    "target": "mcp-static", "snapshot_revision": "deliberately-stale-static-snapshot"}}})
-            rejected = unconsented.get("structuredContent", {})
-            if (unconsented.get("isError") is not True or rejected.get("contract_version") != "v1"
-                    or rejected.get("error", {}).get("code") != "validation_failed"):
-                raise RuntimeError("Edit apply without proposal/consent was not rejected")
+            static_operator_fixture = (
+                env.get("BASEHARBOR_TEST_RUNTIME") == "static"
+                and env.get("GATE") == "mcp"
+                and env.get("BASEHARBOR_DEMO_OPERATOR_GATE") == "mcp"
+            )
+            if static_operator_fixture:
+                assert_edit_denials(call, "mcp-static")
+                edit_checks = {"stale_edit_proposal": "conflict", "unconsented_edit_apply": "validation_failed"}
+            else:
+                # The stock source-only fixture deliberately has no managed
+                # operator. Guided verifies the authenticated Edit negatives.
+                denied = call("tools/call", {"name": "baseharbor.app.setup.edit", "arguments": {
+                    "target": "mcp-static", "phase": "propose", "desired": {"target": "mcp-static"}}})
+                denial = (denied.get("structuredContent") or {}).get("error", {}).get("code")
+                if denied.get("isError") is not True or denial != "authentication_failed":
+                    raise RuntimeError("source-only Edit did not require a managed operator")
+                edit_checks = {"source_only_edit": "authentication_failed"}
         if snapshot(root) != before:
             raise RuntimeError("Footprint or rejected Edit proposal changed source/state")
         Path(output).write_text(json.dumps({"scope": "source-only-static-mcp", "result": "success",
-            "footprint_cli_json_parity": True, "stale_edit_proposal": "conflict",
-            "unconsented_edit_apply": "validation_failed",
+            "footprint_cli_json_parity": True, **edit_checks,
             "source_and_state_unchanged": True, "native_runtime_qualified": False}, indent=2) + "\n")
 
 
