@@ -153,6 +153,14 @@ runtime_cmd() {
   fi
 }
 
+verify_existing_reference_owner() (
+  receipt="$BASEHARBOR_DEMO_FIXTURE/reference-operator.json"
+  if [ "${BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER:-0}" = "1" ] && [ -f "$receipt" ] && [ ! -L "$receipt" ]; then
+    source "$DEMO_ROOT/tests/lib.sh"
+    reference_managed_owner
+  fi
+)
+
 cleanup() {
   status=$?
   # A cancellation enters the same bounded cleanup once. Further signals must
@@ -207,6 +215,7 @@ cleanup() {
   # inventory. A foreign paused sentinel is neither an error nor permission.
   cleanup_preparation=0
   if [ "$skip_full_destroy_cleanup" -eq 0 ]; then
+    verify_existing_reference_owner || cleanup_preparation=$?
     bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup-preparation --unpause-owned || cleanup_preparation=$?
     if [ "$status" -ne 0 ]; then
       bash "$DEMO_ROOT/scripts/failure-runtime-diagnostics.sh" cleanup || true
@@ -224,8 +233,11 @@ cleanup() {
     printf '[acceptance] cleanup: destroy registered BaseHarbor state\n' >&2
     # Installation teardown includes provider handoffs and ordered native stops.
     # Match the fixture command budget; a 90-second outer timeout truncates valid cleanup.
-    timeout --signal=TERM --kill-after=5s 900s python3 "$DEMO_ROOT/tests/fixture-consent.py" "$BAHA" platform destroy --yes >"$ARTIFACT_DIR/cleanup.json" 2>"$ARTIFACT_DIR/cleanup.stderr.txt"
-    cleanup_exit=$?
+    verify_existing_reference_owner >"$ARTIFACT_DIR/cleanup.stderr.txt" 2>&1 || cleanup_exit=$?
+    if [ "$cleanup_exit" -eq 0 ]; then
+      timeout --signal=TERM --kill-after=5s 900s python3 "$DEMO_ROOT/tests/fixture-consent.py" "$BAHA" platform destroy --yes >"$ARTIFACT_DIR/cleanup.json" 2>>"$ARTIFACT_DIR/cleanup.stderr.txt"
+      cleanup_exit=$?
+    fi
   fi
   foreign_check=0
   foreign_remove=0
@@ -308,6 +320,8 @@ environment_is_usable() {
   local stderr_file="$ARTIFACT_DIR/environment-after-failure.stderr.txt"
 
   [ -s "$DEMO_ROOT/baseharbor.yaml" ] || return 1
+
+  verify_existing_reference_owner || return 1
 
   set +e
   (

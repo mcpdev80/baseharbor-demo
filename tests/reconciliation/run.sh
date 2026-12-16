@@ -42,6 +42,7 @@ remove_managed_service_for_reconcile demo-app "$project"
 # following `$?` assignment can run.
 (
   cd "$DEMO_ROOT"
+  reference_managed_owner
   if run_consented "$BAHA" app up demo >"$ARTIFACT_DIR/reconcile-missing.txt" 2>&1; then
     :
   else
@@ -50,6 +51,7 @@ remove_managed_service_for_reconcile demo-app "$project"
     cat "$ARTIFACT_DIR/reconcile-missing.txt" >&2 || true
     exit "$apply_rc"
   fi
+  reference_managed_owner
   if "$BAHA" app doctor >"$ARTIFACT_DIR/reconcile-missing-doctor.txt" 2>&1; then
     :
   else
@@ -66,12 +68,15 @@ shared_project="bh-${target_slug}-shared"
 postgres="$(container_id_for_service shared-postgres-dev "$shared_project")"
 if [ -n "$postgres" ]; then
   "$CONTAINER_CLI" stop "$postgres" >/dev/null
+  reference_managed_owner
   set +e
   (cd "$DEMO_ROOT" && "$BAHA" app doctor) >"$ARTIFACT_DIR/reconcile-degraded-before.txt" 2>&1
   degraded_rc=$?
   set -e
   test "$degraded_rc" -ne 0
+  reference_managed_owner
   (cd "$DEMO_ROOT" && run_consented "$BAHA" app up > "$ARTIFACT_DIR/reconcile-degraded-repair.txt")
+  reference_managed_owner
   (cd "$DEMO_ROOT" && "$BAHA" app doctor > "$ARTIFACT_DIR/reconcile-shared-postgres-after.txt")
   grep -q 'postgres shared isolation' "$ARTIFACT_DIR/reconcile-shared-postgres-after.txt"
   grep -q '^READY' "$ARTIFACT_DIR/reconcile-shared-postgres-after.txt"
