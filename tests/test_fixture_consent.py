@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,9 +16,46 @@ from unittest import mock
 spec = importlib.util.spec_from_file_location("fixture_consent", Path(__file__).with_name("fixture-consent.py"))
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
+owner_spec = importlib.util.spec_from_file_location(
+    "reference_managed_owner", Path(__file__).parent / "policy/reference-managed-owner.py"
+)
+owner = importlib.util.module_from_spec(owner_spec)
+owner_spec.loader.exec_module(owner)
 
 
 class ConsentTests(unittest.TestCase):
+    def test_managed_owner_answers_both_tenant_and_provider_prompts(self):
+        terminal, cli = socket.socketpair()
+        with terminal, cli:
+            cli.settimeout(1)
+            cli.sendall(
+                b"1. Recommended: managed Keycloak, tenant baseharbor\r\nSelection [1]: "
+                b"Configure it now? [Y/n]: "
+                b"2. External OIDC provider\r\nSelection [1]: "
+                b"Operator login authorization URL:\r\nhttps://issuer.localhost/path\r\n"
+            )
+            self.assertEqual(
+                owner.get_authorization_url(terminal.fileno(), bytearray()),
+                "https://issuer.localhost/path",
+            )
+            with cli.makefile("rb") as answers:
+                self.assertEqual(answers.read(6), b"1\ny\n1\n")
+
+    def test_managed_owner_uses_only_the_fixture_target_ca(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(
+            os.environ, BASEHARBOR_TARGET="demo-docker", BASEHARBOR_STATE_DIR=""
+        ):
+            root = Path(temporary).resolve()
+            self.assertEqual(
+                owner.managed_trust_file(root),
+                root / "data/baseharbor/targets/demo-docker/trust/managed-operator-ca.pem",
+            )
+            ca_dir = root / "data/baseharbor/targets/demo-docker/trust"
+            ca_dir.parent.mkdir(parents=True)
+            ca_dir.symlink_to(root.parent, target_is_directory=True)
+            with self.assertRaisesRegex(owner.EnrollmentError, "^fixture-trust-path$"):
+                owner.managed_trust_file(root)
+
     def test_backup_restore_binary_capture_preserves_stdout_artifact_and_pipe_status(self):
         tests = Path(__file__).parent
         copier = tests / "backup-restore" / "copy_stream.py"

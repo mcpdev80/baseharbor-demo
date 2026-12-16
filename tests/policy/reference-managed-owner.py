@@ -54,11 +54,25 @@ class LocalRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, new_url)
 
 
-def wait_for(master, buffer, pattern):
-    limit = time.monotonic() + 110
+PROMPT_TIMEOUT = 15
+# Core can wait four minutes for Keycloak readiness, then still needs to
+# configure the realm and discover OIDC before printing the authorization URL.
+PROVIDER_TIMEOUT = 360
+AUTHORIZATION_URL = rb"authorization URL:\s*(https://[^\s]+)\s"
+CONFIGURE_PROMPT = rb"Configure it now\?"
+TENANT_PROMPT = rb"Recommended: managed Keycloak[^\r\n]*[\s\S]*?Selection[^:\r\n]*:"
+
+
+class EnrollmentError(RuntimeError):
+    """Report a fixed phase without logging terminal output or OAuth values."""
+
+
+def wait_for(master, buffer, pattern, phase, seconds=PROMPT_TIMEOUT):
+    limit = time.monotonic() + seconds
     while time.monotonic() < limit:
-        match = re.search(pattern, buffer)
+        match = re.search(pattern, bytes(buffer))
         if match:
+            del buffer[:match.end()]
             return match
         if select.select([master], [], [], 0.3)[0]:
             try:
@@ -68,7 +82,33 @@ def wait_for(master, buffer, pattern):
             if not part:
                 break
             buffer.extend(part)
-    raise RuntimeError("expected BaseHarbor login prompt did not appear")
+    raise EnrollmentError(phase)
+
+
+def get_authorization_url(master, output):
+    options = AUTHORIZATION_URL + b"|" + CONFIGURE_PROMPT
+    step = wait_for(master, output, options + b"|" + TENANT_PROMPT, "initial-prompt")
+    if step.group().startswith(b"Recommended"):
+        os.write(master, b"1\n")
+        step = wait_for(master, output, options, "operator-configuration")
+    if step.group().startswith(b"Configure"):
+        os.write(master, b"y\n")
+        wait_for(master, output, rb"2\. External OIDC provider[\s\S]*?Selection[^:\r\n]*:", "provider-selection")
+        os.write(master, b"1\n")
+        step = wait_for(master, output, AUTHORIZATION_URL, "managed-provider-readiness", PROVIDER_TIMEOUT)
+    return step.group(1).decode()
+
+
+def managed_trust_file(fixture):
+    target = os.environ["BASEHARBOR_TARGET"]
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", target):
+        raise EnrollmentError("fixture-target")
+    state_override = os.environ.get("BASEHARBOR_STATE_DIR", "").strip()
+    root = Path(state_override).resolve() if state_override else fixture / "data/baseharbor/targets" / target
+    trust = root / "trust/managed-operator-ca.pem"
+    if not trust.resolve().is_relative_to(fixture):
+        raise EnrollmentError("fixture-trust-path")
+    return trust
 
 
 def parse_page(response):
@@ -136,6 +176,7 @@ def main():
         or not fixture.name.startswith("baseharbor-demo-fixture.")
     ):
         raise ValueError("operator enrollment requires the isolated Demo fixture")
+    trust = managed_trust_file(fixture)
     binary = os.environ["BAHA"]
     whoami = [binary, "access", "whoami", "-e", "dev", "--no-input", "--json"]
     if not args.fresh:
@@ -168,21 +209,16 @@ def main():
 
     output = bytearray()
     try:
-        first = wait_for(master, output, rb"authorization URL:|Configure it now\?|Recommended: managed Keycloak[^\r\n]*[\s\S]*?Selection[^\r\n]*:")
-        if first.group().startswith(b"Recommended"):
-            os.write(master, b"1\n")
-        elif first.group().startswith(b"Configure"):
-            os.write(master, b"y\n")
-            wait_for(master, output, rb"2\. External OIDC provider[\s\S]*?Selection[^\r\n]*:")
-            os.write(master, b"1\n")
-        url = wait_for(master, output, rb"authorization URL:\s*(https://[^\s]+)").group(1).decode()
-        trust = data / "baseharbor/trust/managed-operator-ca.pem"
-        complete_web_flow(url, trust, username, password, args.fresh)
+        url = get_authorization_url(master, output)
+        try:
+            complete_web_flow(url, trust, username, password, args.fresh)
+        except Exception as exc:
+            raise EnrollmentError("verified-browser-flow") from exc
         if args.fresh:
-            wait_for(master, output, rb"Initial tenant: [^\r\n]+\(created=true\)")
-        wait_for(master, output, rb"Authenticated operator:")
+            wait_for(master, output, rb"Initial tenant: [^\r\n]+\(created=true\)", "initial-tenant")
+        wait_for(master, output, rb"Authenticated operator:", "verified-operator")
         if process.wait(timeout=12) != 0:
-            raise RuntimeError("BaseHarbor did not persist the verified session")
+            raise EnrollmentError("session-persistence")
         if args.fresh:
             pending = credentials.with_suffix(".tmp")
             with os.fdopen(os.open(pending, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as stream:
@@ -192,13 +228,19 @@ def main():
     finally:
         if process.poll() is None:
             process.terminate()
-            process.wait(timeout=5)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
         os.close(master)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except EnrollmentError as exc:
+        raise SystemExit(f"Managed Demo operator setup failed during {exc}") from None
     except Exception as exc:
         # Never put credentials, login URLs, authorization codes or tokens in
         # workflow logs or attached gate artifacts.
