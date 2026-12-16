@@ -645,6 +645,25 @@ os.execv(sys.executable,[sys.executable,*args])
                     receipt = json.loads((self.artifacts / 'failure-runtime/cleanup-preparation/scope-result.json').read_text())
                     self.assertEqual('failure', receipt['outcome'])
 
+    def test_terminal_full_destroy_preserves_an_earlier_gate_failure(self):
+        self.handoff_foreign()
+        self.state['preview_error'] = 1
+        receipt_path = self.artifacts / 'recovery-qualified.json'
+        receipt_path.write_text(json.dumps({'result': 'success', 'cleanup': 'pending'}))
+
+        result = self.cleanup(
+            1, last_gate_activity='full-destroy', last_executed_gate='full-destroy',
+            last_executed_gate_status='PASS', gate_failure_seen=1)
+
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('cleanup: complete', result.stderr)
+        self.assertFalse(any(row['program'] == 'baha' for row in self.recorded()))
+        self.assertEqual([['--foreign-check'], ['--foreign-remove']],
+                         [row['args'] for row in self.recorded() if row['program'] == 'foreign-helper'])
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual('failure', receipt['result'])
+        self.assertEqual('success', receipt['cleanup'])
+
     def test_real_cleanup_trap_preserves_original_error_and_foreign_pause(self):
         result = self.cleanup(19)
         self.assertEqual(19, result.returncode, result.stderr)

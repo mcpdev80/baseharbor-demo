@@ -255,7 +255,16 @@ def execute_with_owner(args, env, root):
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(args, 78, b"", b"Managed Demo operator renewal timed out before consent.\n")
         if session.returncode:
-            return subprocess.CompletedProcess(args, 78, b"", b"Managed Demo operator verification failed before consent.\n")
+            message = b"Managed Demo operator verification failed before consent.\n"
+            # The owner helper emits a single controlled phase or exception class.
+            # Keep raw command output out of the acceptance transcript.
+            category = re.fullmatch(
+                rb"Managed Demo operator setup failed (?:during [a-z0-9-]{1,60}|\([A-Za-z]{1,60}\))\n",
+                session.stderr,
+            )
+            if category:
+                message += category[0]
+            return subprocess.CompletedProcess(args, 78, b"", message)
     return subprocess.run(args, env=env, capture_output=True, timeout=900)
 
 

@@ -24,6 +24,22 @@ owner_spec.loader.exec_module(owner)
 
 
 class ConsentTests(unittest.TestCase):
+    def test_owner_refusal_reports_only_the_controlled_failure_category(self):
+        args = ["fixture-baha", "app", "up"]
+        env = {"BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER": "1"}
+        prefix = b"Managed Demo operator verification failed before consent.\n"
+        phase = b"Managed Demo operator setup failed during verified-operator-mismatch\n"
+        for stderr, expected in (
+            (phase, prefix + phase),
+            (phase + b"private native command output\n", prefix),
+        ):
+            with self.subTest(stderr=stderr), mock.patch.object(
+                subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"", stderr),
+            ) as run:
+                result = fixture.execute_with_owner(args, env, Path(__file__).parent.parent)
+                self.assertEqual((result.returncode, result.stderr), (78, expected))
+                run.assert_called_once()
+
     def test_confirmed_fixture_action_renews_a_session_that_expired_during_planning(self):
         digest = "d" * 64
         challenge = subprocess.CompletedProcess([], 1, b"", json.dumps({
