@@ -29,39 +29,29 @@ fi
 
 run_consented "$BAHA" platform destroy --yes | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/full-destroy.txt"
 
+# The recovery file is operator-held in both source and release installations.
 jq -e --arg target "$BASEHARBOR_TARGET" --arg fixture_recovery "$fixture_recovery" \
-  --arg recovery_contract "${BASEHARBOR_SOURCE_REF:+preserve}" \
   --argjson fixture_had_recovery "$fixture_had_recovery" '
   . as $receipt |
   ($receipt.results | map(select(.resource == "external recovery file"))) as $recovery_rows |
   .destroyed == true and .all == true and .preview == false and
   any(.results[]; .status == "REMOVED") and
+  ([$receipt.provider_change_plan.recovery_files_selected_for_deletion[]? |
+    select(.resource == "external recovery file" and .target == $target)] | length) == 0 and
+  ([$receipt.results[] | select(.resource == "recovery-file" and .detail == $fixture_recovery)] | length) == 0 and
   (if $fixture_had_recovery == false then
      ($recovery_rows | length) == 0
-   elif $recovery_contract == "preserve" then
-     ($recovery_rows | length) == 1 and
-     $recovery_rows[0].status == "PRESERVED" and
-     ([$receipt.provider_change_plan.recovery_files_selected_for_deletion[]? |
-       select(.resource == "external recovery file" and .target == $target)] | length) == 0 and
-     ([$receipt.results[] | select(.resource == "recovery-file" and .detail == $fixture_recovery)] | length) == 0
    else
-     ($recovery_rows | length) == 1 and $recovery_rows[0].status == "DELETE" and
-     any(.results[]; .status == "DELETE")
+     ($recovery_rows | length) == 1 and $recovery_rows[0].status == "PRESERVED"
    end) and
   all(.results[];
-    . as $row |
     .status == "REMOVED" or
     (.status == "PRESERVED" and .resource == "host-CA-untracked" and
       .target == null and
       (.detail | test("\\A(/usr/local/share/ca-certificates/baseharbor-[0-9a-f]{16}\\.crt|/etc/pki/ca-trust/source/anchors/baseharbor-[0-9a-f]{16}\\.pem) \\(ownership not verified\\)\\z"))) or
     (.status == "PRESERVED" and .resource == "external recovery file" and
       .target == $target and
-      .detail == ($fixture_recovery + "; operator-held recovery material is retained after installation destroy")) or
-    (.status == "DELETE" and .resource == "external recovery file" and .target == $target and
-      .detail == ($fixture_recovery + "; removed after the acknowledged installation destroy") and
-      any($receipt.provider_change_plan.recovery_files_selected_for_deletion[]?; . == $row) and
-      any($receipt.results[]; .status == "REMOVED" and .target == $target and
-        .resource == "recovery-file" and .detail == $fixture_recovery))
+      .detail == ($fixture_recovery + "; operator-held recovery material is retained after installation destroy"))
   )
 ' "$ARTIFACT_DIR/full-destroy.txt" >/dev/null
 
@@ -76,14 +66,9 @@ done < <(jq -r '.results[] | select(.resource == "host-CA-untracked") |
   .detail | sub(" \\(ownership not verified\\)$"; "")' "$ARTIFACT_DIR/full-destroy.txt")
 
 if [ "$fixture_had_recovery" = true ]; then
-  if [ -n "${BASEHARBOR_SOURCE_REF:-}" ]; then
-    if [ ! -f "$fixture_recovery" ] || [ -L "$fixture_recovery" ] || [ -z "$fixture_recovery_sha" ] \
-      || [ "$(sha256sum -- "$fixture_recovery" | awk '{print $1}')" != "$fixture_recovery_sha" ]; then
-      echo "Core candidate destroy changed or removed operator-held recovery material: $fixture_recovery" >&2
-      exit 1
-    fi
-  elif [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then
-    echo "Pinned Core destroy left its explicitly selected fixture recovery file: $fixture_recovery" >&2
+  if [ ! -f "$fixture_recovery" ] || [ -L "$fixture_recovery" ] || [ -z "$fixture_recovery_sha" ] \
+    || [ "$(sha256sum -- "$fixture_recovery" | awk '{print $1}')" != "$fixture_recovery_sha" ]; then
+    echo "Full destroy changed or removed operator-held recovery material: $fixture_recovery" >&2
     exit 1
   fi
 elif [ -e "$fixture_recovery" ] || [ -L "$fixture_recovery" ]; then

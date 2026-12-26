@@ -119,7 +119,13 @@ run_runtime_case() {
         ;;
     esac
 
-    run_consented "$BAHA" app down >"$ARTIFACT_DIR/config-matrix-$case_id-down.txt"
+    down_result="$ARTIFACT_DIR/config-matrix-$case_id-down.txt"
+    run_consented "$BAHA" app down --yes > "$down_result"
+    jq -e --arg target "$BASEHARBOR_TARGET" --arg application "matrix-$case_id" '
+      .contract_version == "v1" and .operation == "stop" and .state == "stopped" and
+      .target == $target and .application == $application and .environment == "dev" and
+      .verified == true and .owner_preserved == true and .data_preserved == true and .data_deleted == false
+    ' "$down_result" >/dev/null
     run_consented "$BAHA" app up --yes >"$ARTIFACT_DIR/config-matrix-$case_id-reup.txt"
     reference_managed_owner
     "$BAHA" app doctor >"$ARTIFACT_DIR/config-matrix-$case_id-redoctor.txt"

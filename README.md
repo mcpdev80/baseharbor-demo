@@ -9,10 +9,10 @@ This repository starts as an ordinary application repository: no committed `base
 
 ## BaseHarbor compatibility
 
-For v0.4.28.1 verification, use the Demo commit recorded by the Core
-candidate in `docs/releases/v0.4.28.1.demo-ref`. Run the acceptance suite
-with that exact Core commit. This repository's `baseharbor-core.ref` is the
-default Core source for standalone Demo checks.
+For v0.4.29 verification, use the Demo commit recorded in Core's
+`docs/releases/v0.4.29.demo-ref`. Use the matching Core release archive for
+release-mode checks. This repository's `baseharbor-core.ref` pins the
+integrated Core source for standalone checks in source mode.
 
 This demo explicitly requests managed SQL and other capabilities. BaseHarbor
 selects their providers and dependencies from those requests. A management
@@ -21,9 +21,9 @@ without Core or login when they have no managed capability requirements.
 BaseHarbor assigns application IDs during initialization. The application
 consumes standard service bindings.
 
-Native acceptance verifies Docker and Podman lifecycle, backup and recovery,
-and foreign ownership preservation. The active v0.4.28.1 pair is Core and
-Demo. Console and the Node Connector are archived.
+The native acceptance suite exercises Docker and rootless Podman lifecycle,
+backup and recovery, and foreign ownership preservation. The v0.4.29 pair
+consists of Core and Demo. Console and the Node Connector are archived.
 
 ## Try it
 
