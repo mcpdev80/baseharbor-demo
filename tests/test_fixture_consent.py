@@ -23,6 +23,21 @@ owner = importlib.util.module_from_spec(owner_spec)
 owner_spec.loader.exec_module(owner)
 
 
+def fixture_stop_receipt(application, target):
+    return json.dumps({
+        "contract_version": "v1",
+        "operation": "stop",
+        "state": "stopped",
+        "target": target,
+        "application": application,
+        "environment": "dev",
+        "verified": True,
+        "owner_preserved": True,
+        "data_preserved": True,
+        "data_deleted": False,
+    })
+
+
 class ConsentTests(unittest.TestCase):
     def test_fixture_capture_preserves_bytes_without_the_host_tee(self):
         repository = Path(__file__).resolve().parents[1]
@@ -113,12 +128,20 @@ class ConsentTests(unittest.TestCase):
                 (root / "tests/policy/operator-test-certificate.sh").write_text(
                     'operator_test_idp_setup() { :; }\noperator_test_idp_cleanup() { :; }\n')
                 binary = root / "baha"
-                binary.write_text('#!/bin/sh\nif [ "$2" = status ] && [ "$3" = -o ]; then echo \'{"ready":true}\'; else echo READY; fi\n')
+                binary.write_text(
+                    '#!/bin/sh\n'
+                    'case "$*" in\n'
+                    '  "app down --yes") printf "%s\\n" "$STOP_RECEIPT";;\n'
+                    '  "app status -o json") printf \'{"ready":true}\\n\';;\n'
+                    '  *) printf "READY\\n";;\n'
+                    'esac\n'
+                )
                 binary.chmod(0o700)
                 result = subprocess.run(
                     ["bash", str(test)], capture_output=True, check=False,
                     env={**os.environ, "CI": "true", "DEMO_ROOT": str(root), "ARTIFACT_DIR": str(root),
                          "BAHA": str(binary), "BASEHARBOR_TARGET": "demo-native",
+                         "STOP_RECEIPT": fixture_stop_receipt("demo", "demo-native"),
                          "BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER": mode,
                          "FAILURE": json.dumps({"contract_version": "v1", "error": {
                              "code": "authentication_failed", "cause": cause, "resource": resource}})},
@@ -276,9 +299,10 @@ class ConsentTests(unittest.TestCase):
                 'reference_managed_owner() { printf "owner %s\\n" "$*" >>"$TRACE"; touch "$TRACE-session"; }\n'
                 'run_consented() {\n'
                 '  shift; printf "consented %s\\n" "$*" >>"$TRACE"\n'
-                '  if [ "$*" = "app setup destroy --yes" ]; then\n'
-                '    [ -f "$TRACE-session" ] || return 42; return 43\n'
-                '  fi\n'
+                '  case "$*" in\n'
+                '    "app down --yes") printf "%s\\n" "$STOP_RECEIPT";;\n'
+                '    "app setup destroy --yes") [ -f "$TRACE-session" ] || return 42; return 43;;\n'
+                '  esac\n'
                 '}\n'
                 'python3() {\n'
                 '  case "$1" in */render*.py) printf "fixture\\n" >"${!#}";; esac\n'
@@ -298,7 +322,9 @@ class ConsentTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", str(test)], cwd=root, capture_output=True, text=True, timeout=5,
                 env=dict(os.environ, TRACE=str(trace), DEMO_ROOT=str(root), RUNNER_TEMP=str(root),
-                         ARTIFACT_DIR=str(root), BAHA=str(binary), DEMO_SUITE=""),
+                         ARTIFACT_DIR=str(root), BAHA=str(binary), DEMO_SUITE="",
+                         BASEHARBOR_TARGET="demo-native",
+                         STOP_RECEIPT=fixture_stop_receipt("matrix-workload-only", "demo-native")),
             )
             self.assertEqual(result.returncode, 43, result.stderr)
             commands = trace.read_text().splitlines()
