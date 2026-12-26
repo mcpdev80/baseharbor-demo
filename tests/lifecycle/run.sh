@@ -49,7 +49,12 @@ pass "Plan / Preflight / Status / Doctor" "advanced read-only diagnostics remain
 
 (
   cd "$DEMO_ROOT"
-  run_consented "$BAHA" app down
+  run_consented "$BAHA" app down --yes > "$ARTIFACT_DIR/down.json"
+  jq -e --arg target "$BASEHARBOR_TARGET" '
+    .contract_version == "v1" and .operation == "stop" and .state == "stopped" and
+    .target == $target and .application == "demo" and .environment == "dev" and
+    .verified == true and .owner_preserved == true and .data_preserved == true and .data_deleted == false
+  ' "$ARTIFACT_DIR/down.json" >/dev/null
   run_consented "$BAHA" app up | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/up-after-down.txt"
   reference_managed_owner
   "$BAHA" app doctor | python3 "$DEMO_ROOT/tests/backup-restore/copy_stream.py" "$ARTIFACT_DIR/doctor-after-resume.txt"
