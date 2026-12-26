@@ -979,7 +979,7 @@ class ConsentTests(unittest.TestCase):
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, f"{target_slug}: {result.stderr}")
 
-    def test_full_destroy_requires_the_planned_recovery_file_to_be_removed(self):
+    def test_full_destroy_preserves_the_exact_external_recovery_file_in_all_install_modes(self):
         runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
         receipt_check = "jq -e --arg target" + runner.split("\njq -e --arg target", 1)[1].split(
             "\n# Check the exact Target registry", 1
@@ -989,94 +989,58 @@ class ConsentTests(unittest.TestCase):
             target = "demo-test"
             recovery = root / "baseharbor-recovery" / target / "openbao-recovery.json"
             recovery.parent.mkdir(parents=True)
-            selected = {
-                "status": "DELETE", "resource": "external recovery file", "target": target,
-                "detail": f"{recovery}; removed after the acknowledged installation destroy",
-            }
-            removed = {"status": "REMOVED", "resource": "recovery-file", "target": target, "detail": str(recovery)}
-            receipt = {
-                "destroyed": True, "all": True, "preview": False,
-                "results": [selected, removed, {"status": "REMOVED", "resource": "deployment"}],
-                "provider_change_plan": {"recovery_files_selected_for_deletion": [selected]},
-            }
-            environment = dict(os.environ, XDG_DATA_HOME=temporary, BASEHARBOR_TARGET=target, ARTIFACT_DIR=temporary)
-
-            def validate(candidate, had_recovery=True):
-                (root / "full-destroy.txt").write_text(json.dumps(candidate))
-                return subprocess.run(
-                    ["bash", "-ec", receipt_check],
-                    env=dict(environment, fixture_recovery=str(recovery), fixture_had_recovery=json.dumps(had_recovery)),
-                    capture_output=True, text=True,
-                )
-
-            result = validate(receipt)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            no_recovery = dict(receipt, results=[receipt["results"][2]], provider_change_plan={})
-            result = validate(no_recovery, had_recovery=False)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            for label, candidate in {
-                "missing plan": dict(receipt, provider_change_plan={}),
-                "omitted deletion": no_recovery,
-                "missing removal": dict(receipt, results=[selected, receipt["results"][2]]),
-                "foreign removal": dict(receipt, results=[selected, dict(removed, target="other")]),
-                "unexpected deletion": dict(receipt, results=[dict(selected, detail="other path"), removed]),
-                "preview": dict(receipt, preview=True),
-            }.items():
-                with self.subTest(label):
-                    self.assertNotEqual(validate(candidate).returncode, 0)
-            recovery.symlink_to(root / "missing")
-            result = validate(receipt)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Pinned Core destroy left its explicitly selected fixture recovery file", result.stderr)
-
-    def test_full_destroy_core_candidate_requires_exact_preserved_receipt(self):
-        runner = (Path(__file__).parent / "full-destroy" / "run.sh").read_text()
-        self.assertIn('--arg recovery_contract "${BASEHARBOR_SOURCE_REF:+preserve}"', runner)
-        self.assertIn('Core candidate destroy changed or removed operator-held recovery material', runner)
-        self.assertIn('Pinned Core destroy left its explicitly selected fixture recovery file', runner)
-        receipt_check = "jq -e --arg target" + runner.split("\njq -e --arg target", 1)[1].split(
-            "\n# Check the exact Target registry", 1
-        )[0]
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            target = "atomic-docker-full-destroy"
-            recovery = root / "baseharbor-recovery" / target / "openbao-recovery.json"
-            recovery.parent.mkdir(parents=True)
-            recovery.write_bytes(b"operator-held recovery fixture\n")
-            recovery_sha = hashlib.sha256(recovery.read_bytes()).hexdigest()
+            original = b"operator-held recovery fixture\n"
+            recovery.write_bytes(original)
             preserved = {
                 "status": "PRESERVED", "resource": "external recovery file", "target": target,
                 "detail": f"{recovery}; operator-held recovery material is retained after installation destroy",
             }
+            removed = {"status": "REMOVED", "resource": "deployment"}
             receipt = {
                 "destroyed": True, "all": True, "preview": False,
-                "results": [preserved, {"status": "REMOVED", "resource": "deployment"}],
+                "results": [preserved, removed],
                 "provider_change_plan": {"recovery_files_selected_for_deletion": []},
             }
-            (root / "full-destroy.txt").write_text(json.dumps(receipt))
-            env = dict(
-                os.environ, XDG_DATA_HOME=temporary, BASEHARBOR_TARGET=target,
-                ARTIFACT_DIR=temporary, fixture_recovery=str(recovery), fixture_had_recovery="true",
-                fixture_recovery_sha=recovery_sha, BASEHARBOR_SOURCE_REF="e2d6abec",
-            )
-            valid = subprocess.run(["bash", "-ec", receipt_check], env=env, capture_output=True, text=True)
-            self.assertEqual(valid.returncode, 0, valid.stderr)
-            recovery.write_bytes(b"operator-held recovery was modified\n")
-            changed_file = subprocess.run(
-                ["bash", "-ec", receipt_check], env=env, capture_output=True, text=True
-            )
-            self.assertNotEqual(changed_file.returncode, 0)
-            recovery.write_bytes(b"operator-held recovery fixture\n")
-            invalid_receipts = {
-                "selected for deletion": dict(receipt, provider_change_plan={"recovery_files_selected_for_deletion": [preserved]}),
-                "wrong preserved detail": dict(receipt, results=[dict(preserved, detail="operator-held recovery material is retained"), receipt["results"][1]]),
-                "missing recovery row": dict(receipt, results=[receipt["results"][1]]),
-            }
-            for label, candidate in invalid_receipts.items():
+            env = dict(os.environ, XDG_DATA_HOME=temporary, BASEHARBOR_TARGET=target, ARTIFACT_DIR=temporary,
+                       fixture_recovery=str(recovery), fixture_recovery_sha=hashlib.sha256(original).hexdigest())
+            env.pop("BASEHARBOR_SOURCE_REF", None)
+            env.pop("BASEHARBOR_VERSION", None)
+
+            def validate(candidate, had_recovery=True, **install_mode):
                 (root / "full-destroy.txt").write_text(json.dumps(candidate))
+                return subprocess.run(
+                    ["bash", "-ec", receipt_check],
+                    env=dict(env, fixture_had_recovery=json.dumps(had_recovery), **install_mode),
+                    capture_output=True, text=True,
+                )
+
+            for install_mode in ({}, {"BASEHARBOR_SOURCE_REF": "a" * 40}, {"BASEHARBOR_VERSION": "v0.4.28.1"}):
+                with self.subTest(install_mode=install_mode):
+                    result = validate(receipt, **install_mode)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            missing_row = dict(receipt, results=[removed])
+            for label, candidate in {
+                "selected for deletion": dict(receipt, provider_change_plan={"recovery_files_selected_for_deletion": [preserved]}),
+                "reported removal": dict(receipt, results=[*receipt["results"], {
+                    "status": "REMOVED", "resource": "recovery-file", "target": target, "detail": str(recovery),
+                }]),
+                "deletion status": dict(receipt, results=[dict(preserved, status="DELETE"), removed]),
+                "wrong preserved detail": dict(receipt, results=[dict(preserved, detail="wrong recovery path"), removed]),
+                "wrong target": dict(receipt, results=[dict(preserved, target="other"), removed]),
+                "missing recovery row": missing_row,
+                "preview": dict(receipt, preview=True),
+            }.items():
                 with self.subTest(label):
-                    result = subprocess.run(["bash", "-ec", receipt_check], env=env, capture_output=True, text=True)
-                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotEqual(validate(candidate).returncode, 0)
+            recovery.write_bytes(b"modified")
+            self.assertNotEqual(validate(receipt).returncode, 0)
+            recovery.unlink()
+            self.assertNotEqual(validate(receipt).returncode, 0)
+            self.assertEqual(validate(missing_row, had_recovery=False).returncode, 0)
+            self.assertNotEqual(validate(receipt, had_recovery=False).returncode, 0)
+            recovery.symlink_to(root / "absent")
+            self.assertNotEqual(validate(receipt).returncode, 0)
+            self.assertNotEqual(validate(missing_row, had_recovery=False).returncode, 0)
 
     def test_operator_idp_cleanup_removes_verified_full_id_and_private_state(self):
         helper = Path(__file__).parent / "policy" / "operator-test-certificate.sh"
