@@ -563,6 +563,33 @@ os.execv(sys.executable,[sys.executable,*args])
                          [args for args in self.native_actions() if args[0] == 'unpause'])
         self.assertTrue(json.loads(self.state_file.read_text())['containers'][FOREIGN]['Paused'])
 
+    def test_large_podman_owner_preview_uses_only_exact_native_inventory(self):
+        self.env['BASEHARBOR_TEST_RUNTIME'] = 'podman'
+        self.state['preview']['impact'] = {'applications': [{'description': 'x' * 1_750_000}]}
+        self.state['preview']['resources'].append({
+            'target': self.target, 'project': self.project,
+            'kind': 'quadlet-unit', 'name': self.project + '-retired.container',
+        })
+        result = self.invoke('--unpause-owned')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([['unpause', OWN]],
+                         [args for args in self.native_actions() if args[0] == 'unpause'])
+        self.assertTrue(json.loads(self.state_file.read_text())['containers'][FOREIGN]['Paused'])
+
+    def test_owner_preview_rejects_output_above_the_engine_limit(self):
+        for engine, limit in (('docker', 1024 * 1024), ('podman', 4 * 1024 * 1024)):
+            with self.subTest(engine=engine):
+                self.env['BASEHARBOR_TEST_RUNTIME'] = engine
+                self.state['preview']['impact'] = {'applications': [{'description': 'x' * limit}]}
+                self.calls.unlink(missing_ok=True)
+                result = self.invoke('--unpause-owned')
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual([], self.native_actions())
+                receipt = json.loads((self.artifacts / 'failure-runtime/test/scope-result.json').read_text())
+                self.assertEqual('failure', receipt['outcome'])
+                self.assertEqual(['owned runtime evidence unavailable: ValueError (phase=owner-preview)'],
+                                 receipt['errors'])
+
     def test_owner_timeout_kills_native_descendants_and_retains_incomplete_result(self):
         self.state['preview_hang'] = True
         result = self.invoke('--unpause-owned', timeout=27)
