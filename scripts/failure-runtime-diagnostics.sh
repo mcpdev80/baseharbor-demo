@@ -49,12 +49,13 @@ native_env = dict(os.environ)
 if engine == 'podman':
     native_env.pop('XDG_CONFIG_HOME', None)
     native_env.pop('XDG_DATA_HOME', None)
-# Rootless Podman inventory can exceed 20s after recovery; keep both the
-# complete operation and each call bounded while allowing its native latency.
-deadline = time.monotonic() + (90 if engine == 'podman' else 60)
+# A complete Podman installation preview includes application impact plans.
+# Keep time for native verification after the slower read-only preview.
+deadline = time.monotonic() + (120 if engine == 'podman' else 60)
 call_limit = 60 if engine == 'podman' else 20
+output_limit = 1024 * 1024
 
-def run(args, *, native=False, limit=None, inputdata=None):
+def run(args, *, native=False, limit=None, inputdata=None, stdout_limit=output_limit):
     if limit is None:
         limit = call_limit
     remaining = deadline - time.monotonic()
@@ -72,7 +73,7 @@ def run(args, *, native=False, limit=None, inputdata=None):
         process.communicate(timeout=5)
         raise
     result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
-    if len(result.stdout) > 1048576 or len(result.stderr) > 1048576:
+    if len(result.stdout) > stdout_limit or len(result.stderr) > output_limit:
         raise ValueError('owned runtime diagnostic output exceeds limit')
     return result
 
@@ -129,7 +130,11 @@ def owned_resources():
     # mutate the runtime. The Core non-mutating preview is the snapshot; the
     # native verification below re-reads the same set against this snapshot so
     # the Quadlet daemon cannot tear it down between preview and verify.
-    preview = run([os.environ['BAHA'], 'platform', 'destroy', '--json'])
+    command = [os.environ['BAHA'], 'platform', 'destroy', '--json']
+    if engine == 'podman':
+        preview = run(command, limit=90, stdout_limit=4 * output_limit)
+    else:
+        preview = run(command)
     if preview.returncode:
         retain('owner-preview-error.txt', preview.stderr)
         raise ValueError('canonical read-only runtime owner preview failed')
