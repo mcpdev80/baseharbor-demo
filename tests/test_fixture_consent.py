@@ -618,8 +618,11 @@ class ConsentTests(unittest.TestCase):
         runner = (Path(__file__).parent / "backup-restore" / "run.sh").read_text()
         restore = runner.index('run_consented "$BAHA" app data restore')
         authenticate = runner.index('operator_test_idp_setup dev')
+        renew = runner.index('reference_managed_owner --refresh', restore)
         self.assertLess(authenticate, restore)
-        self.assertLess(restore, runner.index('"$BAHA" app doctor', restore))
+        self.assertLess(restore, renew)
+        self.assertLess(renew, runner.index('"$BAHA" app doctor', restore))
+        self.assertLess(renew, runner.index('"$BAHA" app evidence -o json', restore))
 
     def test_backup_restore_queries_recovered_logs_with_managed_client_identity(self):
         runner = (Path(__file__).parent / "backup-restore" / "run.sh").read_text()
@@ -819,6 +822,53 @@ class ConsentTests(unittest.TestCase):
         self.assertIn('grep -Fxq "Target: $BASEHARBOR_TARGET"', auth_fixture)
         self.assertIn('grep -Fxq "Environment: $operator_environment"', auth_fixture)
         self.assertIn('grep -Fxq "Issuer: $BASEHARBOR_OPERATOR_OIDC_ISSUER"', auth_fixture)
+
+    def test_reference_connectivity_refreshes_expired_owner_before_companion_doctor(self):
+        runner = Path(__file__).parent / "connectivity" / "run.sh"
+        for reject_refresh in (False, True):
+            with self.subTest(reject_refresh=reject_refresh), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                trace = root / "trace"
+                (root / "tests").mkdir()
+                (root / "companion-app").mkdir()
+                (root / "companion-app/baseharbor.yaml").write_text("name: companion\n")
+                (root / "tests/lib.sh").write_text(
+                    'section() { :; }\n'
+                    'pass() { :; }\n'
+                    'run_consented() { "$@"; }\n'
+                    'reference_managed_owner() {\n'
+                    '  printf "owner %s\\n" "$*" >>"$TRACE"\n'
+                    '  if [ "${1:-}" = --refresh ] && [ "$REJECT_REFRESH" = 1 ]; then return 44; fi\n'
+                    '  touch "$TRACE-session"\n'
+                    '}\n'
+                )
+                binary = root / "baha"
+                binary.write_text(
+                    '#!/bin/sh\n'
+                    'printf "cli %s\\n" "$*" >>"$TRACE"\n'
+                    'case "$*" in\n'
+                    '  "app up --yes") rm "$TRACE-session";;\n'
+                    '  "app doctor") [ -f "$TRACE-session" ] || exit 42; printf "READY\\n";;\n'
+                    '  "app connection add "*) exit 45;;\n'
+                    'esac\n'
+                )
+                binary.chmod(0o700)
+                result = subprocess.run(
+                    ["bash", str(runner)], cwd=root, capture_output=True, text=True, timeout=5,
+                    env=dict(os.environ, TRACE=str(trace), DEMO_ROOT=str(root), ARTIFACT_DIR=str(root),
+                             BAHA=str(binary), CONTAINER_CLI="true", REJECT_REFRESH=str(int(reject_refresh)),
+                             BASEHARBOR_DEMO_REFERENCE_MANAGED_OWNER="1"),
+                )
+                commands = trace.read_text().splitlines()
+                self.assertEqual(result.returncode, 44 if reject_refresh else 1, result.stderr)
+                after_up = commands.index("cli app up --yes") + 1
+                self.assertEqual(commands[after_up], "owner --refresh")
+                if reject_refresh:
+                    self.assertNotIn("cli app doctor", commands)
+                    self.assertFalse(any(command.startswith("cli app connection add ") for command in commands))
+                else:
+                    self.assertEqual(commands[after_up + 1], "cli app doctor")
+                    self.assertIn("cli app connection add demo/demo-app companion/companion-app", commands)
 
     def test_operator_idp_relogin_without_descriptor_fails_closed(self):
         helper = Path(__file__).parent / "policy" / "operator-test-certificate.sh"

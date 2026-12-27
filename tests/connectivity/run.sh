@@ -156,6 +156,10 @@ PY
   run_connectivity_step inspect "$ARTIFACT_DIR/companion-inspect.txt" "$BAHA" app setup inspect .
   run_connectivity_step init "$ARTIFACT_DIR/companion-init.json" "$BAHA" app setup init --quick --json
   run_connectivity_step up "$ARTIFACT_DIR/companion-up.txt" run_consented "$BAHA" app up --yes
+  if [ "$reference_owner" = "1" ]; then
+    # Companion provisioning can outlive the session checked before app up.
+    run_connectivity_step operator-refresh "$ARTIFACT_DIR/companion-operator-refresh.txt" reference_managed_owner --refresh
+  fi
   run_connectivity_step doctor "$ARTIFACT_DIR/companion-doctor.txt" "$BAHA" app doctor
 )
 grep -q '^READY' "$ARTIFACT_DIR/companion-doctor.txt"
